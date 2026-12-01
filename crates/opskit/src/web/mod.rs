@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -41,6 +41,7 @@ pub struct WebState {
     latest: Latest,
     inspector: Option<Arc<Inspector>>,
     monitor: Arc<Monitor>,
+    http: reqwest::Client,
 }
 
 pub async fn serve(
@@ -77,14 +78,17 @@ pub async fn serve(
         latest,
         inspector,
         monitor,
+        http: reqwest::Client::new(),
     });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Dashboard: http://{addr}  (Ctrl+C untuk berhenti)");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    // Tanpa graceful shutdown: stream SSE (`/api/live`, `/api/logs`) dari tab yang terbuka tidak
+    // pernah selesai sendiri, jadi menunggunya membuat Ctrl+C tidak pernah berhenti. Dashboard
+    // hanya membaca, jadi koneksi cukup diputus; pembaca log mati lewat `kill_on_drop`.
+    tokio::select! {
+        res = axum::serve(listener, app) => res?,
+        _ = tokio::signal::ctrl_c() => {}
+    }
     Ok(())
 }
 
@@ -106,6 +110,7 @@ pub fn router(state: WebState) -> Router {
         .route("/api/live", get(live))
         .route("/api/logs", get(log_stream))
         .route("/api/explain", post(explain))
+        .route("/api/requests", get(recent_requests))
         .with_state(state)
 }
 
@@ -181,6 +186,33 @@ async fn log_stream(State(st): State<WebState>) -> Response {
         .into_response()
 }
 
+/// Request terbanyak per panggilan dari browser.
+const REQUESTS_LIMIT: usize = 50;
+
+#[derive(Deserialize)]
+struct RequestsQuery {
+    route: Option<String>,
+}
+
+/// Request terbaru suatu rute, diteruskan dari listener internal aplikasi (`opskit-axum`).
+async fn recent_requests(State(st): State<WebState>, Query(q): Query<RequestsQuery>) -> Response {
+    let Some(url) = &st.monitor.requests_url else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "requests_url tidak diketahui (isi app.metrics_url atau app.requests_url)" })),
+        )
+            .into_response();
+    };
+    match opskit_core::requests::fetch(&st.http, url, q.route.as_deref(), REQUESTS_LIMIT).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct ExplainRequest {
     sql: String,
@@ -220,11 +252,13 @@ mod tests {
         WebState {
             latest,
             inspector: None,
+            http: reqwest::Client::new(),
             monitor: Arc::new(Monitor {
                 base_url: "http://127.0.0.1:3000".into(),
                 health: "/health".into(),
                 ready: None,
                 metrics_url: None,
+                requests_url: None,
                 database_url_env: None,
                 logs: None,
                 ssh_host: None,
@@ -306,6 +340,15 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, body) = call(
+            router(state(None)),
+            Request::get("/api/requests?route=/x")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("requests_url"));
     }
 
     #[tokio::test]

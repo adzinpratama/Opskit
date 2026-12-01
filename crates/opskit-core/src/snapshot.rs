@@ -1,7 +1,7 @@
 //! Satu potret keadaan aplikasi: health, statistik HTTP per rute, panel `ops.toml`, dan
 //! database. Dipakai bersama oleh CLI (`status`), TUI, dan web, sehingga logikanya satu.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -39,6 +39,9 @@ pub struct RouteStat {
     pub p50_ms: Option<f64>,
     pub p95_ms: Option<f64>,
     pub p99_ms: Option<f64>,
+    /// Detik sejak rute ini terakhir menerima request, dilihat dari naiknya counter antar
+    /// scrape. `None` bila belum terlihat naik sejak kolektor dimulai.
+    pub last_seen_s: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -96,6 +99,8 @@ pub struct Collector {
     started: Instant,
     prev: Option<(Instant, Scrape)>,
     trend: VecDeque<TrendPoint>,
+    /// Kapan counter tiap rute (`METHOD route`) terakhir terlihat naik.
+    last_seen: HashMap<String, Instant>,
 }
 
 impl Collector {
@@ -121,6 +126,7 @@ impl Collector {
             started: Instant::now(),
             prev: None,
             trend: VecDeque::with_capacity(TREND_POINTS),
+            last_seen: HashMap::new(),
         })
     }
 
@@ -155,7 +161,8 @@ impl Collector {
                 .as_ref()
                 .map(|(at, p)| (p, now.duration_since(*at))),
         });
-        let routes = window.map(|w| self.routes(w)).unwrap_or_default();
+        let mut routes = window.map(|w| self.routes(w)).unwrap_or_default();
+        mark_seen(&mut self.last_seen, &mut routes, now);
         let panels = window
             .map(|w| {
                 self.ops
@@ -244,7 +251,7 @@ impl Collector {
             .prev
             .map(|(p, _)| metrics::histograms(p, &names.duration, &by, &none));
 
-        let mut out: Vec<RouteStat> = counts
+        counts
             .into_iter()
             .map(|(key, total)| {
                 let (method, route) = key.split_once(' ').unwrap_or(("", key.as_str()));
@@ -294,16 +301,10 @@ impl Collector {
                     p50_ms: q(0.5),
                     p95_ms: q(0.95),
                     p99_ms: q(0.99),
+                    last_seen_s: None,
                 }
             })
-            .collect();
-        out.sort_by(|a, b| {
-            b.rps
-                .unwrap_or(0.0)
-                .total_cmp(&a.rps.unwrap_or(0.0))
-                .then(b.requests.total_cmp(&a.requests))
-        });
-        out
+            .collect()
     }
 
     /// p95 semua rute digabung.
@@ -385,6 +386,27 @@ fn sum_opt(it: impl Iterator<Item = Option<f64>>) -> Option<f64> {
         (None, None) => None,
         (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
     })
+}
+
+/// Mencatat rute yang counternya naik sejak scrape sebelumnya, mengisi `last_seen_s`, lalu
+/// mengurutkan: yang terakhir diakses paling atas, yang belum pernah terlihat di bawah.
+fn mark_seen(last_seen: &mut HashMap<String, Instant>, routes: &mut [RouteStat], now: Instant) {
+    for r in routes.iter_mut() {
+        let key = format!("{} {}", r.method, r.route);
+        if r.rps.is_some_and(|v| v > 0.0) {
+            last_seen.insert(key.clone(), now);
+        }
+        r.last_seen_s = last_seen
+            .get(&key)
+            .map(|at| now.duration_since(*at).as_secs_f64());
+    }
+    routes.sort_by(|a, b| {
+        let seen = |r: &RouteStat| r.last_seen_s.unwrap_or(f64::INFINITY);
+        seen(a)
+            .total_cmp(&seen(b))
+            .then(b.requests.total_cmp(&a.requests))
+            .then_with(|| a.route.cmp(&b.route))
+    });
 }
 
 fn error_pct(routes: &[RouteStat]) -> Option<f64> {

@@ -6,5 +6,6 @@ pub mod deploy;
 pub mod logs;
 pub mod metrics;
 pub mod pg;
+pub mod requests;
 pub mod shell;
 pub mod snapshot;

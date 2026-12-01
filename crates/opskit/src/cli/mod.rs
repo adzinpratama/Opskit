@@ -5,6 +5,7 @@ mod deploy;
 mod doctor;
 mod logs;
 mod metrics;
+mod requests;
 mod status;
 
 pub(crate) use db::flag_text;
@@ -59,6 +60,17 @@ enum Command {
     Db(DbCommand),
     /// Log aplikasi (dari sumber di ops.toml).
     Logs(LogsArgs),
+    /// Request terbaru per rute dengan query SQL-nya (butuh `opskit-axum` dengan catatan request).
+    Requests {
+        /// Rute, mis. "GET /api/v1/sessions/{id}" atau "/api/v1/sessions/{id}".
+        #[arg(long)]
+        route: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: usize,
+        /// Tampilkan query dan peringatan tiap request.
+        #[arg(long, short)]
+        detail: bool,
+    },
     /// Semua log satu request (`request_id` dari respons error atau header x-request-id).
     Trace {
         request_id: String,
@@ -209,6 +221,11 @@ pub async fn run(cli: Cli) -> AppResult {
         Command::Metrics { grep } => metrics::run(&ctx, grep.as_deref()).await,
         Command::Db(cmd) => db::run(&ctx, cmd).await,
         Command::Logs(args) => logs::run(&ctx, &args).await,
+        Command::Requests {
+            route,
+            limit,
+            detail,
+        } => requests::run(&ctx, route.as_deref(), limit, detail).await,
         Command::Trace { request_id, lines } => logs::trace(&ctx, &request_id, lines).await,
         Command::Doctor => doctor::run(&ctx).await,
         Command::Deploy(cmd) => deploy::run(&ctx, cmd).await,

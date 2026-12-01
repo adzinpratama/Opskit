@@ -26,6 +26,13 @@ const fmt = {
     if (v >= 1) return v.toFixed(1) + " ms";
     return v.toFixed(2) + " ms";
   },
+  ago(sec) {
+    if (sec === null || sec === undefined) return "—";
+    if (sec < 1) return "baru saja";
+    if (sec < 60) return Math.round(sec) + " dtk lalu";
+    if (sec < 3600) return Math.round(sec / 60) + " mnt lalu";
+    return Math.round(sec / 3600) + " jam lalu";
+  },
   pct(v) { return v === null || v === undefined ? "—" : v.toFixed(1) + "%"; },
   ratio(v) { return v === null || v === undefined ? "—" : (v * 100).toFixed(1) + "%"; },
   num(v) {
@@ -187,18 +194,246 @@ function panels(snap, groups) {
   return rows.length ? h("div", { class: "kv" }, rows) : h("div", { class: "empty" }, "Belum ada panel untuk bagian ini di ops.toml");
 }
 
+/**
+ * Kelompok rute = segmen pertama setelah awalan API (`/api`, `/v1`), mis. `/api/v1/health` dan
+ * `/api/v1/health/ready` sama-sama `/api/v1/health`.
+ */
+function routeGroup(route) {
+  const parts = route.split("/").filter(Boolean);
+  const head = [];
+  while (parts.length > 1 && /^(api|v\d+)$/i.test(parts[0])) head.push(parts.shift());
+  if (parts.length) head.push(parts[0]);
+  return "/" + head.join("/");
+}
+
+/** Kelompok yang dilipat pengguna (bertahan antar refresh). */
+const collapsedGroups = new Set();
+
 function renderHttp(snap) {
+  const key = (r) => `${r.method} ${r.route}`;
+  // `snap.routes` sudah terurut dari yang terakhir diakses; urutan kelompok mengikuti rute
+  // terbarunya.
+  const groups = new Map();
+  for (const r of snap.routes) {
+    const g = routeGroup(r.route);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(r);
+  }
+  const COLS = 8;
+  const rows = [];
+  for (const [g, routes] of groups) {
+    const open = !collapsedGroups.has(g);
+    const toggle = () => {
+      if (open) collapsedGroups.add(g); else collapsedGroups.delete(g);
+      renderHttp(snap);
+    };
+    const total = routes.reduce((n, r) => n + r.requests, 0);
+    const last = routes[0].last_seen_s;
+    rows.push(h("tr", {
+        class: "group-row clickable",
+        tabindex: 0,
+        "aria-expanded": String(open),
+        on: { click: toggle, keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } } },
+      },
+      h("td", { colspan: COLS },
+        h("span", { class: "group-caret" }, open ? "▾" : "▸"),
+        h("span", { class: "group-name" }, g),
+        h("span", { class: "muted" }, ` · ${routes.length} rute · ${fmt.num(total)} request · ${fmt.ago(last)}`))));
+    if (!open) continue;
+    for (const r of routes) {
+      rows.push(h("tr", {
+          class: "clickable route-row" + (drawer.route === key(r) ? " selected" : ""),
+          tabindex: 0,
+          "aria-label": `Detail ${key(r)}`,
+          on: { click: () => openRoute(key(r)), keydown: (e) => { if (e.key === "Enter") openRoute(key(r)); } },
+        },
+        h("td", { class: "sql route" }, key(r)),
+        h("td", { class: "num muted" }, fmt.ago(r.last_seen_s)),
+        h("td", { class: "num" }, r.rps === null ? "—" : r.rps.toFixed(2)),
+        h("td", { class: "num" }, fmt.num(r.requests)),
+        h("td", { class: "num " + ((r.error_pct || 0) > 1 ? "bad" : "") }, fmt.pct(r.error_pct)),
+        h("td", { class: "num" }, fmt.ms(r.p50_ms)),
+        h("td", { class: "num" }, fmt.ms(r.p95_ms)),
+        h("td", { class: "num" }, fmt.ms(r.p99_ms))));
+    }
+  }
   fill("routes", table(
-    [["Rute"], ["req/s", "num"], ["Total", "num"], ["5xx", "num"], ["p50", "num"], ["p95", "num"], ["p99", "num"]],
-    snap.routes.map((r) => h("tr", {},
-      h("td", { class: "sql" }, `${r.method} ${r.route}`),
-      h("td", { class: "num" }, r.rps === null ? "—" : r.rps.toFixed(2)),
-      h("td", { class: "num" }, fmt.num(r.requests)),
-      h("td", { class: "num " + ((r.error_pct || 0) > 1 ? "bad" : "") }, fmt.pct(r.error_pct)),
-      h("td", { class: "num" }, fmt.ms(r.p50_ms)),
-      h("td", { class: "num" }, fmt.ms(r.p95_ms)),
-      h("td", { class: "num" }, fmt.ms(r.p99_ms)))),
+    [["Rute"], ["Terakhir", "num"], ["req/s", "num"], ["Total", "num"], ["5xx", "num"], ["p50", "num"], ["p95", "num"], ["p99", "num"]],
+    rows,
     { empty: snap.metrics_error || "Belum ada request" }));
+  if (drawer.route) refreshDrawer(snap);
+}
+
+// ── Panel kanan: detail satu rute dan request terbarunya ────────────────────
+/** Batas lebar panel (px) dan sisa minimum untuk halaman di kirinya. */
+const DRAWER_MIN = 360, PAGE_MIN = 420, DRAWER_STEP = 32, DRAWER_DEFAULT = 560;
+
+function setDrawerWidth(px) {
+  const max = Math.max(DRAWER_MIN, window.innerWidth - PAGE_MIN);
+  const w = Math.round(Math.min(max, Math.max(DRAWER_MIN, px)));
+  document.documentElement.style.setProperty("--drawer-w", w + "px");
+  const handle = $("drawer-resize");
+  handle.setAttribute("aria-valuemin", String(DRAWER_MIN));
+  handle.setAttribute("aria-valuemax", String(max));
+  handle.setAttribute("aria-valuenow", String(w));
+  return w;
+}
+
+function drawerWidth() {
+  return parseInt(getComputedStyle(document.documentElement).getPropertyValue("--drawer-w"), 10) || DRAWER_DEFAULT;
+}
+
+function saveDrawerWidth() {
+  try { localStorage.setItem("opskit.drawer", String(drawerWidth())); } catch { /* penyimpanan tidak tersedia */ }
+}
+
+(function initDrawerResize() {
+  let saved = null;
+  try { saved = Number(localStorage.getItem("opskit.drawer")); } catch { /* abaikan */ }
+  setDrawerWidth(saved || DRAWER_DEFAULT);
+  const handle = $("drawer-resize");
+  handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    const move = (ev) => setDrawerWidth(window.innerWidth - ev.clientX);
+    const up = () => {
+      document.body.classList.remove("resizing");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      saveDrawerWidth();
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  });
+  // Keyboard: panah kiri melebarkan panel, panah kanan menyempitkan.
+  handle.addEventListener("keydown", (e) => {
+    const delta = { ArrowLeft: DRAWER_STEP, ArrowRight: -DRAWER_STEP }[e.key];
+    if (!delta) return;
+    e.preventDefault();
+    setDrawerWidth(drawerWidth() + delta);
+    saveDrawerWidth();
+  });
+  window.addEventListener("resize", () => setDrawerWidth(drawerWidth()));
+})();
+/** Query yang sama lebih dari ini dalam satu request ditandai (kemungkinan N+1). */
+const REPEAT_WARN = 3;
+const drawer = { route: null, open: new Set(), requests: null, error: null, loading: false };
+
+function openRoute(route) {
+  if (drawer.route !== route) {
+    drawer.route = route;
+    drawer.open = new Set();
+    drawer.requests = null;
+    drawer.error = null;
+  }
+  $("drawer").hidden = false;
+  document.body.classList.add("drawer-open");
+  $("drawer-title").textContent = route;
+  history.replaceState(null, "", "#http/" + encodeURIComponent(route));
+  if (latest) { renderHttp(latest); }
+  $("drawer-close").focus();
+}
+
+function closeDrawer() {
+  const was = drawer.route;
+  drawer.route = null;
+  $("drawer").hidden = true;
+  document.body.classList.remove("drawer-open");
+  history.replaceState(null, "", "#http");
+  if (latest && tab === "http") renderHttp(latest);
+  const row = [...document.querySelectorAll("#routes tr.clickable")].find((tr) => tr.getAttribute("aria-label") === `Detail ${was}`);
+  row?.focus();
+}
+
+async function refreshDrawer(snap) {
+  if (drawer.loading) return;
+  const route = drawer.route;
+  drawer.loading = true;
+  try {
+    const res = await fetch("/api/requests?route=" + encodeURIComponent(route));
+    const body = await res.json().catch(() => ({}));
+    if (route !== drawer.route) return;
+    if (res.ok) {
+      // Pertama dibuka: tampilkan langsung isi request terbaru.
+      if (drawer.requests === null && body.length) drawer.open.add(body[0].seq);
+      drawer.requests = body;
+      drawer.error = null;
+    }
+    else drawer.error = body.error || res.statusText;
+  } catch (e) {
+    drawer.error = String(e);
+  } finally {
+    drawer.loading = false;
+  }
+  if (route === drawer.route) renderDrawer(snap);
+}
+
+function renderDrawer(snap) {
+  const r = snap.routes.find((x) => `${x.method} ${x.route}` === drawer.route);
+  const stats = r
+    ? h("div", { class: "drawer-stats" },
+        miniStat("Request", fmt.num(r.requests)),
+        miniStat("p50", fmt.ms(r.p50_ms)),
+        miniStat("p95", fmt.ms(r.p95_ms)),
+        miniStat("p99", fmt.ms(r.p99_ms)),
+        miniStat("5xx", fmt.pct(r.error_pct)))
+    : null;
+  let body;
+  if (drawer.error) body = h("div", { class: "empty warn" }, drawer.error);
+  else if (drawer.requests === null) body = h("div", { class: "empty" }, "Memuat…");
+  else if (!drawer.requests.length) body = h("div", { class: "empty" }, "Belum ada request tercatat untuk rute ini sejak server start");
+  else body = h("ol", { class: "reqs" }, drawer.requests.map(requestItem));
+  fill("drawer-body", stats,
+    h("div", { class: "card-head" }, h("h2", {}, "Request terbaru"), h("span", { class: "muted" }, "maks. 25 per rute")),
+    body);
+}
+
+function miniStat(label, value) {
+  return h("div", {}, h("div", { class: "muted" }, label), h("div", { class: "mono" }, value));
+}
+
+function requestItem(q) {
+  const expanded = drawer.open.has(q.seq);
+  const repeated = q.queries.filter((x) => x.repeated > REPEAT_WARN).length;
+  const time = new Date(q.started_ms).toLocaleTimeString("id-ID", { hour12: false });
+  const statusClass = q.status >= 500 ? "bad" : q.status >= 400 ? "warn" : "good";
+  const summary = h("button", {
+      class: "req-row", type: "button", "aria-expanded": String(expanded),
+      on: { click: () => { expanded ? drawer.open.delete(q.seq) : drawer.open.add(q.seq); renderDrawer(latest); } },
+    },
+    h("span", { class: "mono muted" }, time),
+    h("span", { class: "mono " + statusClass }, String(q.status)),
+    h("span", { class: "mono" }, fmt.ms(q.duration_ms)),
+    h("span", { class: "muted" }, `${q.queries.length + q.queries_dropped} query · DB ${fmt.ms(q.db_ms)}`),
+    h("span", {},
+      repeated ? h("span", { class: "flag" }, "query berulang") : null,
+      q.events.length ? h("span", { class: "flag" }, `${q.events.length} peringatan`) : null));
+  if (!expanded) return h("li", {}, summary);
+  const detail = h("div", { class: "req-detail" },
+    h("div", { class: "kv" },
+      h("div", { class: "k" }, "Path"), h("div", { class: "v" }, q.path),
+      h("div", { class: "k" }, "request_id"), h("div", { class: "v" }, q.request_id || "—")),
+    q.request_id ? h("pre", { class: "mono hint" }, `opskit trace ${q.request_id}`) : null,
+    q.events.length ? h("div", { class: "events" }, q.events.map((e) =>
+      h("div", { class: e.level === "ERROR" ? "bad" : "warn" }, `${e.level} ${e.target}: ${e.message}`))) : null,
+    q.queries.length
+      ? h("ol", { class: "queries" }, q.queries.map((x) => h("li", {},
+          h("div", { class: "q-meta mono" },
+            h("span", {}, fmt.ms(x.duration_ms)),
+            h("span", { class: "muted" }, rowsText(x)),
+            x.repeated > 1 ? h("span", { class: x.repeated > REPEAT_WARN ? "flag" : "muted" }, `×${x.repeated} di request ini`) : null),
+          h("pre", { class: "mono sqltext" }, x.sql))))
+      : h("div", { class: "muted" }, "Tanpa query database di task request ini"),
+    q.queries_dropped ? h("div", { class: "muted" }, `${q.queries_dropped} query lain tidak disimpan`) : null);
+  return h("li", { class: "open" }, summary, detail);
+}
+
+/** Postgres juga melaporkan jumlah baris SELECT sebagai `rows_affected`: baris hasil didahulukan. */
+function rowsText(x) {
+  if (x.rows_returned) return `${x.rows_returned} baris`;
+  if (x.rows_affected) return `${x.rows_affected} baris diubah`;
+  return "0 baris";
 }
 
 function renderQueries(snap) {
@@ -359,6 +594,11 @@ function startLogs() {
 // ── Tab dan kontrol ─────────────────────────────────────────────────────────
 function show(name) {
   tab = name;
+  if (name !== "http" && drawer.route) {
+    drawer.route = null;
+    $("drawer").hidden = true;
+    document.body.classList.remove("drawer-open");
+  }
   for (const b of $("tabs").querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
   for (const p of document.querySelectorAll("[data-panel]")) p.hidden = p.dataset.panel !== name;
   try { localStorage.setItem("opskit.tab", name); } catch { /* penyimpanan tidak tersedia */ }
@@ -374,12 +614,19 @@ $("pause").addEventListener("click", () => {
   if (!paused) render();
 });
 $("explain-close").addEventListener("click", () => { $("explain-card").hidden = true; });
+$("drawer-close").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && drawer.route) closeDrawer(); });
 $("log-level").addEventListener("change", redrawLogs);
 $("log-filter").addEventListener("input", redrawLogs);
 window.addEventListener("resize", () => { if (tab === "overview") render(); });
 
-// Tab dari alamat (#http, #queries, …) lebih dulu, lalu tab terakhir yang dibuka.
-let saved = location.hash.slice(1) || null;
+// Tab dari alamat (#http, #queries, …; #http/<rute> membuka panel rute) lebih dulu, lalu tab
+// terakhir yang dibuka.
+const [hashTab, hashRoute] = location.hash.slice(1).split("/", 2).length > 1
+  ? [location.hash.slice(1, location.hash.indexOf("/")), decodeURIComponent(location.hash.slice(location.hash.indexOf("/") + 1))]
+  : [location.hash.slice(1), null];
+let saved = hashTab || null;
 if (!saved) try { saved = localStorage.getItem("opskit.tab"); } catch { /* abaikan */ }
 show(saved && document.querySelector(`[data-panel="${saved}"]`) ? saved : "overview");
+if (tab === "http" && hashRoute) openRoute(hashRoute);
 connectLive();

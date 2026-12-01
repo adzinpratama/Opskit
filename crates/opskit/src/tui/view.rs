@@ -555,6 +555,7 @@ mod tests {
                 p50_ms: Some(800.0),
                 p95_ms: Some(9000.0),
                 p99_ms: None,
+                last_seen_s: Some(2.0),
             }],
             panels: Vec::new(),
             db: None,

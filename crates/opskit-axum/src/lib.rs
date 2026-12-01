@@ -4,6 +4,8 @@
 //!   metriknya sendiri; nilai yang hanya bisa dibaca saat itu diisi lewat [`Telemetry::on_scrape`].
 //! - [`middleware`]: jumlah, status, lama, dan request berjalan per **pola rute** (`MatchedPath`),
 //!   bukan path mentah, agar jumlah deret tetap kecil.
+//! - [`RequestLog`] + [`CaptureLayer`] (opsional, [`Telemetry::with_request_log`]): request
+//!   terbaru per rute beserta query SQL dan peringatannya, di `GET /requests` listener internal.
 //! - [`router`] / [`serve`]: listener `GET /metrics` terpisah yang hanya untuk alamat internal,
 //!   sehingga metrik tidak pernah ikut terbuka di port publik aplikasi.
 //!
@@ -26,8 +28,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use axum::Json;
 use axum::Router;
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{MatchedPath, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -39,9 +42,22 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::Histogram;
 use prometheus_client::registry::{Metric, Registry};
+use serde::Deserialize;
+
+mod requests;
+use requests::Head;
+pub use requests::{
+    CaptureLayer, DEFAULT_PER_ROUTE, EventRecord, QueryRecord, RequestLog, RequestRecord,
+};
 
 /// Jalur metrik di listener internal.
 pub const METRICS_PATH: &str = "/metrics";
+/// Jalur catatan request di listener internal (bila [`Telemetry::with_request_log`]).
+pub const REQUESTS_PATH: &str = "/requests";
+/// Header ID request yang dicatat bila ada (di respons atau request).
+const REQUEST_ID_HEADER: &str = "x-request-id";
+/// Batas jumlah request per jawaban `GET /requests`.
+const MAX_REQUESTS_LIMIT: usize = 200;
 /// Label rute untuk request yang tidak cocok dengan rute mana pun (aset statis, SPA, 404).
 pub const UNMATCHED_ROUTE: &str = "(other)";
 /// Batas bucket latensi (detik): 5 ms sampai 60 detik, cukup untuk request cepat maupun
@@ -72,6 +88,12 @@ pub struct Telemetry {
     registry: Mutex<Registry>,
     probes: Mutex<Vec<Probe>>,
     http: HttpMeter,
+}
+
+impl std::fmt::Debug for Telemetry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Telemetry").finish_non_exhaustive()
+    }
 }
 
 impl Telemetry {
@@ -125,6 +147,19 @@ impl Telemetry {
     pub fn http_meter(&self) -> HttpMeter {
         self.http.clone()
     }
+
+    /// Menyimpan `per_route` request terbaru per rute, dengan query dan peringatannya, untuk
+    /// `GET /requests`. Butuh [`CaptureLayer`] terpasang di subscriber `tracing` aplikasi.
+    #[must_use]
+    pub fn with_request_log(mut self, per_route: usize) -> Self {
+        self.http.requests = Some(Arc::new(RequestLog::new(per_route)));
+        self
+    }
+
+    /// Catatan request, bila diaktifkan.
+    pub fn request_log(&self) -> Option<&Arc<RequestLog>> {
+        self.http.requests.as_ref()
+    }
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -137,17 +172,19 @@ struct RouteLabels {
 /// Metrik HTTP: `http_requests`, `http_request_duration_seconds`, `http_in_flight`.
 #[derive(Clone, Debug)]
 pub struct HttpMeter {
-    requests: Family<RouteLabels, Counter>,
+    counts: Family<RouteLabels, Counter>,
     in_flight: Gauge,
     latency: LatencyFamily<RouteLabels>,
+    requests: Option<Arc<RequestLog>>,
 }
 
 impl HttpMeter {
     fn new() -> Self {
         Self {
-            requests: Family::default(),
+            counts: Family::default(),
             in_flight: Gauge::default(),
             latency: latency_family(),
+            requests: None,
         }
     }
 
@@ -155,7 +192,7 @@ impl HttpMeter {
         t.register(
             "http_requests",
             "Request HTTP per rute dan status",
-            self.requests.clone(),
+            self.counts.clone(),
         );
         t.register(
             "http_request_duration_seconds",
@@ -178,28 +215,97 @@ pub async fn middleware(State(meter): State<HttpMeter>, req: Request, next: Next
         .extensions()
         .get::<MatchedPath>()
         .map_or_else(|| UNMATCHED_ROUTE.to_owned(), |p| p.as_str().to_owned());
+    let path = req.uri().path().to_owned();
+    let request_id = header_text(req.headers());
     meter.in_flight.inc();
     let started = Instant::now();
-    let response = next.run(req).await;
+    let started_ms = requests::now_ms();
+    let (response, capture) = match &meter.requests {
+        Some(_) => {
+            let capture = RequestLog::begin();
+            let response = RequestLog::scope(Arc::clone(&capture), next.run(req)).await;
+            (response, Some(capture))
+        }
+        None => (next.run(req).await, None),
+    };
     meter.in_flight.dec();
+    let elapsed = started.elapsed().as_secs_f64();
+    let status = response.status().as_u16();
+    if let (Some(log), Some(capture)) = (&meter.requests, capture) {
+        log.finish(
+            Head {
+                request_id: header_text(response.headers()).or(request_id),
+                method: method.clone(),
+                route: route.clone(),
+                path,
+                status,
+                started_ms,
+                duration_ms: elapsed * 1000.0,
+            },
+            &capture,
+        );
+    }
     let labels = RouteLabels {
         method,
         route,
-        status: response.status().as_u16(),
+        status,
     };
-    meter.requests.get_or_create(&labels).inc();
-    meter
-        .latency
-        .get_or_create(&labels)
-        .observe(started.elapsed().as_secs_f64());
+    meter.counts.get_or_create(&labels).inc();
+    meter.latency.get_or_create(&labels).observe(elapsed);
     response
 }
 
-/// Router listener internal: `GET /metrics`.
+fn header_text(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get(REQUEST_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// Router listener internal: `GET /metrics`, dan `GET /requests[?route=…&limit=…]` serta
+/// `GET /requests/{seq}` bila catatan request aktif.
 pub fn router(telemetry: Arc<Telemetry>) -> Router {
     Router::new()
         .route(METRICS_PATH, get(serve_metrics))
+        .route(REQUESTS_PATH, get(list_requests))
+        .route(&format!("{REQUESTS_PATH}/{{seq}}"), get(one_request))
         .with_state(telemetry)
+}
+
+#[derive(Deserialize)]
+struct RequestsQuery {
+    /// `"GET /items/{id}"` atau hanya pola rute.
+    route: Option<String>,
+    limit: Option<usize>,
+}
+
+fn requests_disabled() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        "catatan request tidak aktif (Telemetry::with_request_log)",
+    )
+        .into_response()
+}
+
+async fn list_requests(
+    State(telemetry): State<Arc<Telemetry>>,
+    Query(q): Query<RequestsQuery>,
+) -> Response {
+    let Some(log) = telemetry.request_log() else {
+        return requests_disabled();
+    };
+    let limit = q.limit.unwrap_or(DEFAULT_PER_ROUTE).min(MAX_REQUESTS_LIMIT);
+    Json(log.recent(q.route.as_deref(), limit)).into_response()
+}
+
+async fn one_request(State(telemetry): State<Arc<Telemetry>>, Path(seq): Path<u64>) -> Response {
+    let Some(log) = telemetry.request_log() else {
+        return requests_disabled();
+    };
+    match log.get(seq) {
+        Some(r) => Json(r).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn serve_metrics(State(telemetry): State<Arc<Telemetry>>) -> Response {
@@ -272,6 +378,101 @@ mod tests {
         assert!(out.contains("demo_things 7"), "{out}");
         assert!(out.contains("demo_http_in_flight"), "{out}");
         assert!(out.ends_with("# EOF\n"));
+    }
+
+    /// Handler yang menjalankan dua query identik (format event sama dengan sqlx) dan satu
+    /// peringatan.
+    async fn handler_with_queries() -> &'static str {
+        for _ in 0..2 {
+            tracing::debug!(
+                target: "sqlx::query",
+                summary = "select * from items …",
+                db.statement = "\n\nselect * from items where id = $1\n",
+                rows_affected = 0u64,
+                rows_returned = 1u64,
+                elapsed_secs = 0.003,
+            );
+        }
+        tracing::warn!(code = "x", "hati-hati");
+        "ok"
+    }
+
+    #[tokio::test]
+    async fn request_log_captures_queries_and_warnings_per_route() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::Layer::with_filter(CaptureLayer, CaptureLayer::filter()),
+        );
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let t = Arc::new(Telemetry::new("demo").with_request_log(2));
+        let app = Router::new()
+            .route("/items/{id}", get(handler_with_queries))
+            .layer(axum::middleware::from_fn_with_state(
+                t.http_meter(),
+                middleware,
+            ));
+        for i in 0..3 {
+            app.clone()
+                .oneshot(
+                    HttpRequest::get(format!("/items/{i}"))
+                        .header("x-request-id", format!("req-{i}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let res = router(Arc::clone(&t))
+            .oneshot(
+                HttpRequest::get("/requests?route=/items/{id}")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let list = list.as_array().unwrap();
+        assert_eq!(list.len(), 2, "hanya 2 terakhir per rute disimpan");
+        let newest = &list[0];
+        assert_eq!(newest["request_id"], "req-2");
+        assert_eq!(newest["path"], "/items/2");
+        assert_eq!(newest["queries"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            newest["queries"][0]["sql"],
+            "select * from items where id = $1"
+        );
+        assert_eq!(newest["queries"][0]["repeated"], 2);
+        assert!((newest["db_ms"].as_f64().unwrap() - 6.0).abs() < 1e-6);
+        assert_eq!(newest["events"][0]["level"], "WARN");
+        assert!(
+            newest["events"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("hati-hati code=x")
+        );
+
+        let seq = newest["seq"].as_u64().unwrap();
+        let one = router(Arc::clone(&t))
+            .oneshot(
+                HttpRequest::get(format!("/requests/{seq}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(one.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn requests_endpoint_is_off_without_request_log() {
+        let t = Arc::new(Telemetry::new("demo"));
+        let res = router(t)
+            .oneshot(HttpRequest::get("/requests").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

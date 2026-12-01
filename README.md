@@ -25,7 +25,10 @@ prometheus-client = "0.26"                     # hanya bila mendefinisikan metri
 ```
 
 ```rust
-let telemetry = Arc::new(opskit_axum::Telemetry::new("myapp"));
+let telemetry = Arc::new(
+    opskit_axum::Telemetry::new("myapp")
+        .with_request_log(opskit_axum::DEFAULT_PER_ROUTE),   // opsional: detail request + query
+);
 opskit_axum::observe_pg_pool(&telemetry, &pool);              // fitur sqlx-postgres
 let app = routes.layer(axum::middleware::from_fn_with_state(
     telemetry.http_meter(),
@@ -35,6 +38,27 @@ let app = routes.layer(axum::middleware::from_fn_with_state(
 opskit_axum::serve("127.0.0.1:9464".parse()?, telemetry.clone(), shutdown_signal()).await?;
 ```
 
+### Detail request dan query (opsional)
+
+Dengan `with_request_log`, listener internal menyimpan request terakhir per rute (bawaan 25) dan menyajikannya di `GET /requests?route=…`. Isinya status, lama, `x-request-id`, semua query SQL beserta durasi dan jumlah barisnya, serta event WARN/ERROR. Query yang sama persis berulang dalam satu request ditandai, karena itu kemungkinan N+1.
+
+Hasilnya tampil di `opskit web` (klik baris rute di tab HTTP) dan `opskit requests --route "GET /items/{id}" --detail`.
+
+Supaya query tertangkap, pasang `CaptureLayer` di subscriber `tracing` dengan filternya sendiri, dan minta sqlx mengirim event query di level DEBUG:
+
+```rust
+use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
+
+tracing_subscriber::registry()
+    .with(tracing_subscriber::fmt::layer().with_filter(EnvFilter::from_default_env()))
+    .with(opskit_axum::CaptureLayer.with_filter(opskit_axum::CaptureLayer::filter()))
+    .init();
+
+let options = PgConnectOptions::from_str(&url)?.log_statements(log::LevelFilter::Debug);
+```
+
+Yang tercatat hanya kerja di task request itu sendiri. Kerja di `tokio::spawn` atau di dalam body stream (SSE) setelah header terkirim tidak ikut tercatat.
+
 Metrik milik aplikasi didaftarkan dengan `telemetry.register(name, help, metric)`. Nilai yang hanya bisa dibaca pada saat itu, misalnya isi cache di memori, diisi lewat `telemetry.on_scrape(|| …)`.
 
 Pakai label yang nilainya sedikit, seperti jenis atau status. ID dan pengguna jangan dijadikan label.
@@ -43,6 +67,7 @@ Pakai label yang nilainya sedikit, seperti jenis atau status. ID dan pengguna ja
 
 Contoh lengkap dengan komentar ada di [examples/ops.toml](examples/ops.toml). Hanya `[project]` dan `[app]` yang wajib.
 
+- `[app].requests_url`: alamat catatan request. Bawaannya diturunkan dari `metrics_url` (`/metrics` → `/requests`).
 - `[http]`: nama metrik HTTP. Pakai `<prefix>_http_requests_total` dan `<prefix>_http_request_duration_seconds` bila memakai opskit-axum.
 - `[database]`: nama env URL PostgreSQL (bukan URL-nya) dan schema aplikasi.
 - `[logs]`: `file` / `journald` / `docker` / `command`.
@@ -65,6 +90,7 @@ Field yang salah ketik langsung ditolak saat dimuat. Secret tidak pernah ditulis
 | `opskit db setup` / `reset` | Mengaktifkan atau mengosongkan `pg_stat_statements` |
 | `opskit logs -f --level warn` | Log aplikasi, lokal atau lewat SSH |
 | `opskit trace <request_id>` | Semua log satu request |
+| `opskit requests --route "GET /x/{id}" --detail` | Request terbaru per rute dengan query SQL-nya (butuh `with_request_log`) |
 | `opskit deploy plan\|run\|rollback\|history -t <target>` | Deploy berbasis rilis |
 
 Semua perintah menerima `--json` dan `-t <target>`.

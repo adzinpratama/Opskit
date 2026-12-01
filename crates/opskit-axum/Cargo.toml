@@ -14,11 +14,15 @@ sqlx-postgres = ["dep:sqlx"]
 [dependencies]
 axum = "0.8.9"
 prometheus-client = "0.26.0"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres"], optional = true }
-tokio = { version = "1.54.1", features = ["net"] }
+tokio = { version = "1.54.1", features = ["net", "rt"] }
 tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+serde_json = "1.0.154"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5.3", features = ["util"] }
 

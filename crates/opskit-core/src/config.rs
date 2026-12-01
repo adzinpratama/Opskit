@@ -80,6 +80,9 @@ pub struct AppConfig {
     pub ready: Option<String>,
     /// URL lengkap endpoint metrik; tanpa ini panel dan statistik HTTP kosong.
     pub metrics_url: Option<String>,
+    /// URL catatan request (`opskit-axum`, `GET /requests`). Default: `metrics_url` dengan
+    /// `/metrics` diganti `/requests`.
+    pub requests_url: Option<String>,
 }
 
 /// Nama metrik HTTP standar yang dibaca untuk statistik per rute.
@@ -255,6 +258,7 @@ pub enum TargetKind {
 pub struct MonitorOverride {
     pub base_url: Option<String>,
     pub metrics_url: Option<String>,
+    pub requests_url: Option<String>,
     pub database_url_env: Option<String>,
     pub logs: Option<LogSource>,
 }
@@ -305,6 +309,7 @@ pub struct Monitor {
     pub health: String,
     pub ready: Option<String>,
     pub metrics_url: Option<String>,
+    pub requests_url: Option<String>,
     pub database_url_env: Option<String>,
     pub logs: Option<LogSource>,
     /// Target SSH tempat perintah log dijalankan.
@@ -352,6 +357,7 @@ impl Ops {
             health: app.health.clone(),
             ready: app.ready.clone(),
             metrics_url: app.metrics_url.clone(),
+            requests_url: app.requests_url.clone(),
             database_url_env: self.file.database.as_ref().map(|d| d.url_env.clone()),
             logs: self.file.logs.clone(),
             ssh_host: None,
@@ -365,6 +371,9 @@ impl Ops {
             if o.metrics_url.is_some() {
                 m.metrics_url.clone_from(&o.metrics_url);
             }
+            if o.requests_url.is_some() {
+                m.requests_url.clone_from(&o.requests_url);
+            }
             if o.database_url_env.is_some() {
                 m.database_url_env.clone_from(&o.database_url_env);
             }
@@ -374,6 +383,13 @@ impl Ops {
             if t.kind == TargetKind::Ssh {
                 m.ssh_host.clone_from(&t.host);
             }
+        }
+        if m.requests_url.is_none() {
+            m.requests_url = m
+                .metrics_url
+                .as_deref()
+                .and_then(|u| u.strip_suffix("/metrics"))
+                .map(|base| format!("{base}/requests"));
         }
         Ok(m)
     }
@@ -554,6 +570,11 @@ health = "/health"
         assert_eq!(local.database_url_env.as_deref(), Some("DATABASE_URL"));
         let vps = ops.monitor(Some("vps")).unwrap();
         assert_eq!(vps.database_url_env.as_deref(), Some("PROD_DATABASE_URL"));
+        assert_eq!(
+            vps.requests_url.as_deref(),
+            Some("http://127.0.0.1:19464/requests"),
+            "diturunkan dari metrics_url"
+        );
         assert_eq!(vps.ssh_host.as_deref(), Some("prod"));
         assert!(matches!(
             ops.monitor(Some("nope")),

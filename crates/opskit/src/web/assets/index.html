@@ -46,7 +46,7 @@
     </section>
 
     <section data-panel="http" hidden>
-      <div class="card"><div class="card-head"><h2>Rute</h2><span class="muted">jendela antar-scrape</span></div><div id="routes"></div></div>
+      <div class="card"><div class="card-head"><h2>Rute</h2><span class="muted">terakhir diakses di atas · klik kelompok untuk melipat, rute untuk detail</span></div><div id="routes"></div></div>
     </section>
 
     <section data-panel="queries" hidden>
@@ -89,6 +89,15 @@
       </div>
     </section>
   </main>
+  <aside class="drawer" id="drawer" hidden aria-labelledby="drawer-title">
+    <div class="drawer-resize" id="drawer-resize" role="separator" aria-orientation="vertical"
+      aria-label="Ubah lebar panel" tabindex="0"></div>
+    <div class="drawer-head">
+      <h2 class="mono" id="drawer-title"></h2>
+      <button type="button" class="ghost" id="drawer-close" aria-label="Tutup panel">Tutup</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
   <script src="/app.js"></script>
 </body>
 </html>
