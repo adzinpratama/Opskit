@@ -1,0 +1,68 @@
+# Contoh ops.toml untuk aplikasi Axum + PostgreSQL yang memakai opskit-axum dengan prefix "myapp".
+# Taruh di root project; opskit mencarinya dari direktori kerja ke atas.
+
+[project]
+name = "myapp"
+
+[app]
+base_url = "http://127.0.0.1:3000"
+health = "/health"
+ready = "/health/ready"                        # opsional: cek kesiapan (DB)
+metrics_url = "http://127.0.0.1:9464/metrics"  # listener opskit-axum
+
+[http]                                          # nama metrik HTTP (default tanpa prefix)
+requests = "myapp_http_requests_total"
+duration = "myapp_http_request_duration_seconds"
+
+[database]
+url_env = "DATABASE_URL"                        # nama variabel env, bukan URL-nya
+env_file = ".env"
+schemas = ["public"]
+slow_query_ms = 100
+
+[logs]
+source = "file"                                 # file | journald | docker | command
+path = "target/app.log"
+
+[[panels]]
+title = "Latensi p95"
+group = "overview"                              # overview | queues | quality
+metric = "myapp_http_request_duration_seconds"
+kind = "quantile"                               # gauge | counter | quantile | ratio
+q = 0.95
+unit = "seconds"                                # none | seconds | percent | bytes
+warn_above = 1.0
+
+[[panels]]
+title = "Error 5xx"
+group = "overview"
+metric = "myapp_http_requests"
+kind = "ratio"
+unit = "percent"
+warn_above = 1.0
+[panels.where]
+status = "500"
+
+[[panels]]
+title = "Pool DB menganggur"
+group = "queues"
+metric = "myapp_db_pool_idle"
+kind = "gauge"
+
+[deploy]
+preflight = [{ run = ["cargo", "test"] }]
+build = [{ run = ["cargo", "build", "--release"] }]
+artifacts = [{ from = "target/release/myapp", to = "bin/myapp" }]
+migrations = "migrations/.."                    # folder yang berisi */migrations/*.sql
+shared = [".env"]
+keep_releases = 5
+
+[targets.prod]
+kind = "ssh"
+host = "myapp-prod"                             # alias di ~/.ssh/config
+root = "/opt/myapp"
+restart = "sudo systemctl restart myapp"
+health_url = "http://127.0.0.1:3000/health/ready"
+[targets.prod.monitor]                          # dibaca lewat: ssh -N -L 19464:127.0.0.1:9464 myapp-prod
+metrics_url = "http://127.0.0.1:19464/metrics"
+logs = { source = "journald", unit = "myapp" }

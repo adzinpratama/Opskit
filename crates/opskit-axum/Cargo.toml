@@ -1,0 +1,26 @@
+[package]
+name = "opskit-axum"
+description = "Telemetri siap pakai untuk aplikasi Axum: registry metrik eksplisit, middleware HTTP per rute, dan listener /metrics internal yang dibaca opskit."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Metrik pool koneksi sqlx PostgreSQL (`observe_pg_pool`).
+sqlx-postgres = ["dep:sqlx"]
+
+[dependencies]
+axum = "0.8.9"
+prometheus-client = "0.26.0"
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres"], optional = true }
+tokio = { version = "1.54.1", features = ["net"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5.3", features = ["util"] }
+
+[lints]
+workspace = true
