@@ -7,97 +7,140 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <header class="top">
-    <div class="who">
+  <aside class="side" aria-label="Navigasi">
+    <div class="brand">
       <span class="dot" id="dot" aria-hidden="true"></span>
-      <strong id="project">opskit</strong>
-      <span class="muted" id="state">menghubungkan…</span>
+      <div class="brand-text">
+        <strong id="project">opskit</strong>
+        <span class="muted" id="state">menghubungkan…</span>
+      </div>
     </div>
-    <div class="meta mono">
-      <span id="url"></span>
-      <span id="at"></span>
-      <button type="button" id="pause" class="ghost">Jeda</button>
+
+    <nav class="nav" id="nav">
+      <span class="nav-indicator" id="nav-indicator" aria-hidden="true"></span>
+      <div class="nav-group">
+        <span class="nav-label">Pantau</span>
+        <a href="#overview" data-view="overview" data-icon="activity">Ringkas</a>
+        <a href="#routes" data-view="routes" data-icon="route">Rute</a>
+      </div>
+      <div class="nav-group">
+        <span class="nav-label">Catatan</span>
+        <a href="#requests" data-view="requests" data-icon="requests">Request<span class="count" id="count-requests"></span></a>
+        <a href="#queries" data-view="queries" data-icon="database">Query<span class="count" id="count-queries"></span></a>
+        <a href="#warnings" data-view="warnings" data-icon="alert">Peringatan<span class="count" id="count-warnings"></span></a>
+        <a href="#logs" data-view="logs" data-icon="logs">Log</a>
+      </div>
+      <div class="nav-group">
+        <span class="nav-label">Database</span>
+        <a href="#top" data-view="top" data-icon="gauge">Query teratas</a>
+        <a href="#activity" data-view="activity" data-icon="lock">Aktivitas & lock</a>
+        <a href="#queues" data-view="queues" data-icon="layers">Antrean & cache</a>
+      </div>
+    </nav>
+
+    <div class="side-foot">
+      <span class="mono muted" id="url"></span>
+      <span class="mono muted" id="at"></span>
+      <button type="button" id="pause" class="btn" aria-pressed="false">
+        <svg class="icon" id="pause-icon" viewBox="0 0 24 24" aria-hidden="true"></svg>
+        <span id="pause-text">Jeda</span>
+      </button>
     </div>
-  </header>
-
-  <nav class="tabs" role="tablist" id="tabs">
-    <button role="tab" data-tab="overview" aria-selected="true">Ringkas</button>
-    <button role="tab" data-tab="http">HTTP</button>
-    <button role="tab" data-tab="queries">Query</button>
-    <button role="tab" data-tab="activity">Aktivitas & lock</button>
-    <button role="tab" data-tab="queues">Antrean & cache</button>
-    <button role="tab" data-tab="logs">Log</button>
-  </nav>
-
-  <main>
-    <section data-panel="overview">
-      <div class="stats" id="stats"></div>
-      <div class="card chart-card">
-        <div class="card-head">
-          <h2>Latensi p95</h2>
-          <span class="muted">semua rute, per scrape</span>
-        </div>
-        <div id="chart-latency" class="chart"></div>
-      </div>
-      <div class="split">
-        <div class="card"><div class="card-head"><h2>Keadaan</h2></div><div id="health"></div></div>
-        <div class="card"><div class="card-head"><h2>Panel</h2></div><div id="panels-overview"></div></div>
-      </div>
-    </section>
-
-    <section data-panel="http" hidden>
-      <div class="card"><div class="card-head"><h2>Rute</h2><span class="muted">terakhir diakses di atas · klik kelompok untuk melipat, rute untuk detail</span></div><div id="routes"></div></div>
-    </section>
-
-    <section data-panel="queries" hidden>
-      <div class="card"><div class="card-head"><h2>Query teratas</h2><span class="muted">pg_stat_statements · klik untuk rencana</span></div><div id="queries"></div></div>
-      <div class="card" id="explain-card" hidden>
-        <div class="card-head"><h2>Rencana</h2><button type="button" class="ghost" id="explain-close">Tutup</button></div>
-        <pre class="mono" id="explain-sql"></pre>
-        <div id="explain"></div>
-      </div>
-    </section>
-
-    <section data-panel="activity" hidden>
-      <div class="card"><div class="card-head"><h2>Koneksi aktif</h2></div><div id="activity"></div></div>
-      <div class="card"><div class="card-head"><h2>Lock</h2></div><div id="locks"></div></div>
-    </section>
-
-    <section data-panel="queues" hidden>
-      <div class="split">
-        <div class="card"><div class="card-head"><h2>Antrean & cache</h2></div><div id="panels-queues"></div></div>
-        <div class="card"><div class="card-head"><h2>Kualitas</h2></div><div id="panels-quality"></div></div>
-      </div>
-      <div class="card"><div class="card-head"><h2>PostgreSQL</h2></div><div id="dbcache"></div></div>
-    </section>
-
-    <section data-panel="logs" hidden>
-      <div class="card">
-        <div class="card-head">
-          <h2>Log</h2>
-          <div class="filters">
-            <select id="log-level" aria-label="Level minimum">
-              <option value="0">Semua level</option>
-              <option value="2">Info ke atas</option>
-              <option value="3">Warn ke atas</option>
-              <option value="4">Error saja</option>
-            </select>
-            <input id="log-filter" type="search" placeholder="Saring teks atau request_id" aria-label="Saring log">
-          </div>
-        </div>
-        <div id="logs" class="logs mono"></div>
-      </div>
-    </section>
-  </main>
-  <aside class="drawer" id="drawer" hidden aria-labelledby="drawer-title">
-    <div class="drawer-resize" id="drawer-resize" role="separator" aria-orientation="vertical"
-      aria-label="Ubah lebar panel" tabindex="0"></div>
-    <div class="drawer-head">
-      <h2 class="mono" id="drawer-title"></h2>
-      <button type="button" class="ghost" id="drawer-close" aria-label="Tutup panel">Tutup</button>
-    </div>
-    <div class="drawer-body" id="drawer-body"></div>
   </aside>
+
+  <main class="content">
+    <header class="page-head">
+      <div class="page-title">
+        <a class="back" id="back" href="#requests" hidden>
+          <svg class="icon" data-icon-svg="back" viewBox="0 0 24 24" aria-hidden="true"></svg>
+          <span>Request</span>
+        </a>
+        <h1 id="title">Ringkas</h1>
+        <p class="muted" id="subtitle"></p>
+      </div>
+      <div class="toolbar" id="toolbar" hidden>
+        <label class="search">
+          <svg class="icon" data-icon-svg="search" viewBox="0 0 24 24" aria-hidden="true"></svg>
+          <input id="search" type="search" placeholder="Cari path, status, SQL, request_id" aria-label="Cari" autocomplete="off">
+          <kbd>/</kbd>
+        </label>
+        <div class="segmented" role="radiogroup" aria-label="Tampilan" id="mode">
+          <button type="button" role="radio" data-mode="page">Per halaman</button>
+          <button type="button" role="radio" data-mode="time">Urut waktu</button>
+        </div>
+        <label class="check" id="probes-toggle">
+          <input type="checkbox" id="show-probes">
+          <span>Probe opskit</span>
+        </label>
+      </div>
+    </header>
+    <div class="chips" id="chips" hidden></div>
+
+    <div class="views">
+      <section data-panel="overview">
+        <div class="stats" id="stats"></div>
+        <div class="card chart-card">
+          <div class="card-head">
+            <h2>Latensi p95</h2>
+            <span class="muted">semua rute, per scrape</span>
+          </div>
+          <div id="chart-latency" class="chart"></div>
+        </div>
+        <div class="split">
+          <div class="card"><div class="card-head"><h2>Keadaan</h2></div><div id="health"></div></div>
+          <div class="card"><div class="card-head"><h2>Panel</h2></div><div id="panels-overview"></div></div>
+        </div>
+      </section>
+
+      <section data-panel="routes" hidden>
+        <div class="card flush"><div id="routes"></div></div>
+      </section>
+
+      <section data-panel="requests" hidden><div id="requests"></div></section>
+      <section data-panel="queries" hidden><div id="queries"></div></section>
+      <section data-panel="warnings" hidden><div id="warnings"></div></section>
+      <section data-panel="request" hidden><div id="request"></div></section>
+
+      <section data-panel="logs" hidden>
+        <div class="card flush">
+          <div class="card-head pad">
+            <div class="filters">
+              <select id="log-level" aria-label="Level minimum">
+                <option value="0">Semua level</option>
+                <option value="2">Info ke atas</option>
+                <option value="3">Warn ke atas</option>
+                <option value="4">Error saja</option>
+              </select>
+              <input id="log-filter" type="search" placeholder="Saring teks atau request_id" aria-label="Saring log">
+            </div>
+          </div>
+          <div id="logs" class="logs mono"></div>
+        </div>
+      </section>
+
+      <section data-panel="top" hidden>
+        <div class="card flush"><div id="top"></div></div>
+        <div class="card" id="explain-card" hidden>
+          <div class="card-head"><h2>Rencana</h2><button type="button" class="btn" id="explain-close">Tutup</button></div>
+          <pre class="mono" id="explain-sql"></pre>
+          <div id="explain"></div>
+        </div>
+      </section>
+
+      <section data-panel="activity" hidden>
+        <div class="card flush"><div class="card-head pad"><h2>Koneksi aktif</h2></div><div id="activity"></div></div>
+        <div class="card"><div class="card-head"><h2>Lock</h2></div><div id="locks"></div></div>
+      </section>
+
+      <section data-panel="queues" hidden>
+        <div class="split">
+          <div class="card"><div class="card-head"><h2>Antrean & cache</h2></div><div id="panels-queues"></div></div>
+          <div class="card"><div class="card-head"><h2>Kualitas</h2></div><div id="panels-quality"></div></div>
+        </div>
+        <div class="card"><div class="card-head"><h2>PostgreSQL</h2></div><div id="dbcache"></div></div>
+      </section>
+    </div>
+  </main>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -31,7 +31,17 @@ pub struct RequestRecord {
     pub method: String,
     pub route: String,
     pub path: String,
+    /// Field di bawah ini ditambahkan belakangan: kosong untuk aplikasi dengan opskit-axum lama.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Path halaman browser asal request (header `Referer`).
+    #[serde(default)]
+    pub page: Option<String>,
     pub status: u16,
+    #[serde(default)]
+    pub request_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub response_headers: Vec<(String, String)>,
     pub started_ms: u64,
     pub duration_ms: f64,
     pub queries: Vec<QueryRecord>,
@@ -48,6 +58,32 @@ impl RequestRecord {
             .filter(|q| q.repeated > REPEATED_QUERY_WARN)
             .count()
     }
+}
+
+/// Satu request menurut nomor urutnya (`None` bila sudah tergeser dari penyimpanan).
+pub async fn fetch_one(
+    client: &reqwest::Client,
+    url: &str,
+    seq: u64,
+) -> Result<Option<RequestRecord>, MetricsError> {
+    let one = format!("{}/{seq}", url.trim_end_matches('/'));
+    let fail = |reason: String| MetricsError::Fetch {
+        url: one.clone(),
+        reason,
+    };
+    let resp = client
+        .get(&one)
+        .timeout(SCRAPE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(fail(format!("status {}", resp.status())));
+    }
+    resp.json().await.map(Some).map_err(|e| fail(e.to_string()))
 }
 
 /// Request terbaru, opsional untuk satu rute (`"GET /items/{id}"` atau pola rutenya saja).

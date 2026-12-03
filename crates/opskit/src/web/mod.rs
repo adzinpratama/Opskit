@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -111,6 +111,8 @@ pub fn router(state: WebState) -> Router {
         .route("/api/logs", get(log_stream))
         .route("/api/explain", post(explain))
         .route("/api/requests", get(recent_requests))
+        .route("/api/requests/{seq}", get(one_request))
+        .route("/api/meta", get(meta))
         .with_state(state)
 }
 
@@ -186,24 +188,69 @@ async fn log_stream(State(st): State<WebState>) -> Response {
         .into_response()
 }
 
-/// Request terbanyak per panggilan dari browser.
+/// Request per panggilan dari browser: bawaan dan batas atas (batas opskit-axum juga 200).
 const REQUESTS_LIMIT: usize = 50;
+const REQUESTS_MAX: usize = 200;
 
 #[derive(Deserialize)]
 struct RequestsQuery {
     route: Option<String>,
+    limit: Option<usize>,
 }
 
-/// Request terbaru suatu rute, diteruskan dari listener internal aplikasi (`opskit-axum`).
+/// Jalur probe yang dipanggil opskit sendiri, agar dashboard bisa menyembunyikannya dari daftar
+/// request.
+async fn meta(State(st): State<WebState>) -> Json<serde_json::Value> {
+    let probes: Vec<&str> = [
+        Some(st.monitor.health.as_str()),
+        st.monitor.ready.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Json(json!({
+        "probes": probes,
+        "requests": st.monitor.requests_url.is_some(),
+        "logs": st.monitor.logs.is_some(),
+    }))
+}
+
+fn requests_unknown() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "requests_url tidak diketahui (isi app.metrics_url atau app.requests_url)" })),
+    )
+        .into_response()
+}
+
+/// Satu request menurut nomor urutnya.
+async fn one_request(State(st): State<WebState>, Path(seq): Path<u64>) -> Response {
+    let Some(url) = &st.monitor.requests_url else {
+        return requests_unknown();
+    };
+    match opskit_core::requests::fetch_one(&st.http, url, seq).await {
+        Ok(Some(r)) => Json(r).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "request ini sudah tergeser dari penyimpanan aplikasi" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// Request terbaru (opsional satu rute), diteruskan dari listener internal aplikasi
+/// (`opskit-axum`).
 async fn recent_requests(State(st): State<WebState>, Query(q): Query<RequestsQuery>) -> Response {
     let Some(url) = &st.monitor.requests_url else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "requests_url tidak diketahui (isi app.metrics_url atau app.requests_url)" })),
-        )
-            .into_response();
+        return requests_unknown();
     };
-    match opskit_core::requests::fetch(&st.http, url, q.route.as_deref(), REQUESTS_LIMIT).await {
+    let limit = q.limit.unwrap_or(REQUESTS_LIMIT).min(REQUESTS_MAX);
+    match opskit_core::requests::fetch(&st.http, url, q.route.as_deref(), limit).await {
         Ok(list) => Json(list).into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,

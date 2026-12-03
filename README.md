@@ -40,9 +40,11 @@ opskit_axum::serve("127.0.0.1:9464".parse()?, telemetry.clone(), shutdown_signal
 
 ### Detail request dan query (opsional)
 
-Dengan `with_request_log`, listener internal menyimpan request terakhir per rute (bawaan 25) dan menyajikannya di `GET /requests?route=…`. Isinya status, lama, `x-request-id`, semua query SQL beserta durasi dan jumlah barisnya, serta event WARN/ERROR. Query yang sama persis berulang dalam satu request ditandai, karena itu kemungkinan N+1.
+Dengan `with_request_log`, listener internal menyimpan request terakhir per rute (bawaan 25) dan menyajikannya di `GET /requests?route=…`. Isinya status, lama, `x-request-id`, query string, header request dan respons, halaman asal, semua query SQL beserta durasi dan jumlah barisnya, serta event WARN/ERROR. Query yang sama persis berulang dalam satu request ditandai, karena itu kemungkinan N+1.
 
-Hasilnya tampil di `opskit web` (klik baris rute di tab HTTP) dan `opskit requests --route "GET /items/{id}" --detail`.
+Halaman asal diambil dari header `Referer` (hanya path-nya), jadi request dari SPA bisa dikelompokkan menurut halaman yang sedang dibuka. Nilai `cookie`, `authorization`, `set-cookie`, dan parameter query yang namanya mengandung `token`, `code`, `secret`, `password`, `key`, `state`, atau `signature` disensor sebelum disimpan.
+
+Hasilnya tampil di `opskit web` (menu Request, Query, Peringatan) dan `opskit requests --route "GET /items/{id}" --detail`.
 
 Supaya query tertangkap, pasang `CaptureLayer` di subscriber `tracing` dengan filternya sendiri, dan minta sqlx mengirim event query di level DEBUG:
 
@@ -82,7 +84,7 @@ Field yang salah ketik langsung ditolak saat dimuat. Secret tidak pernah ditulis
 |---|---|
 | `opskit status` | Health, p95, error 5xx, database, panel, rute terlambat. Keluar dengan kode 1 bila tidak sehat |
 | `opskit tui` | Dashboard terminal. Tab: Ringkas, HTTP, Query (Enter = EXPLAIN), Aktivitas & lock, Antrean & cache, Log |
-| `opskit web` | Dashboard di `http://127.0.0.1:7070`, hanya loopback. `?poll` untuk proxy yang memutus SSE, `#http` dan lainnya untuk membuka tab langsung |
+| `opskit web` | Dashboard di `http://127.0.0.1:7070`, hanya loopback. Menu Request, Query, dan Peringatan menampilkan catatan terbaru di atas dengan jamnya, dikelompokkan per halaman asal atau urut waktu; klik untuk detail (query + rencana, header, log, request lain dari halaman yang sama). `?poll` untuk proxy yang memutus SSE; `#requests`, `#queries`, `#routes`, dan lainnya membuka menu langsung |
 | `opskit metrics --grep x` | Nilai metrik sekarang, dengan kuantil histogram |
 | `opskit db top --by mean` | Query teratas dari `pg_stat_statements`. Tandanya: `lambat`, `baca-disk`, `file-temp`, `tidak-stabil`, `banyak-baris` |
 | `opskit db explain "select …"` | `EXPLAIN ANALYZE` di transaksi read-only yang selalu di-rollback. Query berparameter memakai `GENERIC_PLAN` |

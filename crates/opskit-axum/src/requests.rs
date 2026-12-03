@@ -27,6 +27,27 @@ const MAX_EVENTS: usize = 50;
 /// Panjang teks SQL yang disimpan.
 const MAX_SQL: usize = 4_000;
 const MAX_MESSAGE: usize = 1_000;
+/// Panjang nilai header dan query string yang disimpan.
+const MAX_HEADER: usize = 500;
+/// Header yang nilainya tidak pernah disimpan.
+const REDACTED_HEADERS: [&str; 5] = [
+    "authorization",
+    "cookie",
+    "set-cookie",
+    "proxy-authorization",
+    "x-api-key",
+];
+/// Bagian nama parameter query yang nilainya disensor (token OAuth, sandi, kunci).
+const REDACTED_PARAMS: [&str; 7] = [
+    "token",
+    "code",
+    "secret",
+    "password",
+    "key",
+    "state",
+    "signature",
+];
+const REDACTED: &str = "[disensor]";
 /// Target event query sqlx.
 const SQLX_TARGET: &str = "sqlx::query";
 
@@ -66,7 +87,16 @@ pub struct RequestRecord {
     pub method: String,
     pub route: String,
     pub path: String,
+    /// Query string (tanpa `?`), nilai parameter sensitif disensor.
+    pub query: Option<String>,
+    /// Path halaman browser yang mengirim request (dari header `Referer`, tanpa query), untuk
+    /// mengelompokkan request per halaman. Kosong untuk klien tanpa `Referer` (curl, probe).
+    pub page: Option<String>,
     pub status: u16,
+    /// Header request; nilai cookie dan kredensial disensor.
+    pub request_headers: Vec<(String, String)>,
+    /// Header respons; `set-cookie` disensor.
+    pub response_headers: Vec<(String, String)>,
     /// Waktu mulai, milidetik sejak epoch Unix.
     pub started_ms: u64,
     pub duration_ms: f64,
@@ -155,7 +185,11 @@ impl RequestLog {
             method: head.method.clone(),
             route: head.route.clone(),
             path: head.path,
+            query: head.query,
+            page: head.page,
             status: head.status,
+            request_headers: head.request_headers,
+            response_headers: head.response_headers,
             started_ms: head.started_ms,
             duration_ms: head.duration_ms,
             queries,
@@ -178,9 +212,58 @@ pub(crate) struct Head {
     pub method: String,
     pub route: String,
     pub path: String,
+    pub query: Option<String>,
+    pub page: Option<String>,
     pub status: u16,
+    pub request_headers: Vec<(String, String)>,
+    pub response_headers: Vec<(String, String)>,
     pub started_ms: u64,
     pub duration_ms: f64,
+}
+
+/// Header sebagai pasangan teks, kredensial disensor, nilai panjang dipotong.
+pub(crate) fn header_list(headers: &axum::http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let name = name.as_str().to_owned();
+            let value = if REDACTED_HEADERS.contains(&name.as_str()) {
+                REDACTED.to_owned()
+            } else {
+                clip(&String::from_utf8_lossy(value.as_bytes()), MAX_HEADER)
+            };
+            (name, value)
+        })
+        .collect()
+}
+
+/// Query string dengan nilai parameter sensitif disensor.
+pub(crate) fn redact_query(query: &str) -> String {
+    let parts: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((k, _))
+                if REDACTED_PARAMS
+                    .iter()
+                    .any(|p| k.to_ascii_lowercase().contains(p)) =>
+            {
+                format!("{k}={REDACTED}")
+            }
+            _ => pair.to_owned(),
+        })
+        .collect();
+    clip(&parts.join("&"), MAX_HEADER)
+}
+
+/// Path halaman dari nilai `Referer`: `https://host/sesi/1?x#y` → `/sesi/1`.
+pub(crate) fn referer_path(referer: &str) -> Option<String> {
+    let rest = match referer.split_once("://") {
+        Some((_, after)) => &after[after.find('/')?..],
+        None if referer.starts_with('/') => referer,
+        None => return None,
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or("/");
+    Some(clip(if path.is_empty() { "/" } else { path }, MAX_HEADER))
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -307,4 +390,40 @@ fn clip(s: &str, max: usize) -> String {
         end -= 1;
     }
     format!("{}…", &s[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn referer_becomes_page_path() {
+        assert_eq!(
+            referer_path("http://localhost:5173/sesi/abc?x=1#top").as_deref(),
+            Some("/sesi/abc")
+        );
+        assert_eq!(referer_path("https://a.b").as_deref(), None);
+        assert_eq!(referer_path("https://a.b/").as_deref(), Some("/"));
+        assert_eq!(referer_path("/kelola").as_deref(), Some("/kelola"));
+        assert_eq!(referer_path("garbage"), None);
+    }
+
+    #[test]
+    fn sensitive_query_values_are_redacted() {
+        assert_eq!(
+            redact_query("page=2&code=abc&access_token=x&q=hi"),
+            "page=2&code=[disensor]&access_token=[disensor]&q=hi"
+        );
+    }
+
+    #[test]
+    fn credential_headers_are_redacted() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("cookie", "sid=secret".parse().unwrap());
+        h.insert("accept", "text/html".parse().unwrap());
+        let list = header_list(&h);
+        assert!(list.contains(&("cookie".into(), REDACTED.into())));
+        assert!(list.contains(&("accept".into(), "text/html".into())));
+    }
 }

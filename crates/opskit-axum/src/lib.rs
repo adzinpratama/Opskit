@@ -217,6 +217,16 @@ pub async fn middleware(State(meter): State<HttpMeter>, req: Request, next: Next
         .map_or_else(|| UNMATCHED_ROUTE.to_owned(), |p| p.as_str().to_owned());
     let path = req.uri().path().to_owned();
     let request_id = header_text(req.headers());
+    // Detail request hanya disalin bila catatan request aktif.
+    let detail = meter.requests.as_ref().map(|_| {
+        let page = req
+            .headers()
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(requests::referer_path);
+        let query = req.uri().query().map(requests::redact_query);
+        (page, query, requests::header_list(req.headers()))
+    });
     meter.in_flight.inc();
     let started = Instant::now();
     let started_ms = requests::now_ms();
@@ -231,14 +241,20 @@ pub async fn middleware(State(meter): State<HttpMeter>, req: Request, next: Next
     meter.in_flight.dec();
     let elapsed = started.elapsed().as_secs_f64();
     let status = response.status().as_u16();
-    if let (Some(log), Some(capture)) = (&meter.requests, capture) {
+    if let (Some(log), Some(capture), Some((page, query, request_headers))) =
+        (&meter.requests, capture, detail)
+    {
         log.finish(
             Head {
                 request_id: header_text(response.headers()).or(request_id),
                 method: method.clone(),
                 route: route.clone(),
                 path,
+                query,
+                page,
                 status,
+                request_headers,
+                response_headers: requests::header_list(response.headers()),
                 started_ms,
                 duration_ms: elapsed * 1000.0,
             },
@@ -417,6 +433,8 @@ mod tests {
                 .oneshot(
                     HttpRequest::get(format!("/items/{i}"))
                         .header("x-request-id", format!("req-{i}"))
+                        .header("referer", "http://localhost:5173/sesi/9?tab=1")
+                        .header("cookie", "sid=rahasia")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -438,6 +456,11 @@ mod tests {
         let newest = &list[0];
         assert_eq!(newest["request_id"], "req-2");
         assert_eq!(newest["path"], "/items/2");
+        assert_eq!(newest["page"], "/sesi/9");
+        assert!(
+            !newest.to_string().contains("rahasia"),
+            "cookie tidak boleh tersimpan"
+        );
         assert_eq!(newest["queries"].as_array().unwrap().len(), 2);
         assert_eq!(
             newest["queries"][0]["sql"],

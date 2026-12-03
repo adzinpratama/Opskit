@@ -84,6 +84,9 @@ fn print_detail(r: &RequestRecord, style: Style) {
         r.queries.len() + r.queries_dropped,
         fmt::ms(Some(r.db_ms))
     );
+    if let Some(page) = &r.page {
+        println!("  {}", style.dim(&format!("dari halaman {page}")));
+    }
     if let Some(id) = &r.request_id {
         println!("  {}", style.dim(&format!("opskit trace {id}")));
     }
