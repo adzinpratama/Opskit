@@ -53,7 +53,7 @@ kind = "gauge"
 preflight = [{ run = ["cargo", "test"] }]
 build = [{ run = ["cargo", "build", "--release"] }]
 artifacts = [{ from = "target/release/myapp", to = "bin/myapp" }]
-migrations = "migrations/.."                    # folder yang berisi */migrations/*.sql
+migrations = "migrations/.."                    # folder berisi */migrations/*.sql|.php; Laravel: "database/migrations"
 shared = [".env"]
 keep_releases = 5
 

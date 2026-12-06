@@ -226,8 +226,9 @@ pub struct DeployConfig {
     #[serde(default)]
     pub build: Vec<Step>,
     pub artifacts: Vec<Artifact>,
-    /// Direktori yang dipindai untuk file `migrations/*.sql` (relatif project). Migrasi baru
-    /// diperingatkan karena rollback tidak membatalkannya.
+    /// Direktori (relatif project) yang dipindai untuk file migrasi `.sql`/`.php` di folder
+    /// bernama `migrations`, atau folder `migrations` itu sendiri (Laravel:
+    /// `database/migrations`). Migrasi baru diperingatkan karena rollback tidak membatalkannya.
     pub migrations: Option<PathBuf>,
     /// File/direktori di `<root>/shared/` yang ditautkan ke setiap rilis (mis. `.env`).
     #[serde(default)]

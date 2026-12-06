@@ -1,0 +1,194 @@
+[
+  {
+    "seq": 42,
+    "request_id": "1f9e38ae-b3a0-4d04-ae2a-31ab26cde260",
+    "method": "POST",
+    "route": "/kelas/{kelas}/gabung",
+    "path": "/kelas/5/gabung",
+    "query": null,
+    "page": "/kelas/5",
+    "status": 500,
+    "request_headers": [
+      [
+        "host",
+        "app.test"
+      ],
+      [
+        "user-agent",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+      ],
+      [
+        "accept",
+        "application/json"
+      ],
+      [
+        "accept-language",
+        "en-us,en;q=0.5"
+      ],
+      [
+        "referer",
+        "https://app.test/kelas/5"
+      ],
+      [
+        "content-type",
+        "application/x-www-form-urlencoded"
+      ],
+      [
+        "x-request-id",
+        "1f9e38ae-b3a0-4d04-ae2a-31ab26cde260"
+      ]
+    ],
+    "response_headers": [
+      [
+        "cache-control",
+        "no-cache, private"
+      ],
+      [
+        "date",
+        "Sun, 06 Dec 2026 12:05:12 GMT"
+      ],
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "x-request-id",
+        "1f9e38ae-b3a0-4d04-ae2a-31ab26cde260"
+      ]
+    ],
+    "started_ms": 1796558712946,
+    "duration_ms": 20.361592,
+    "queries": [
+      {
+        "sql": "insert into \"anggota\" (\"kelas_id\", \"user_id\") values (?, ?)",
+        "duration_ms": 3.1,
+        "rows_returned": null,
+        "rows_affected": null,
+        "repeated": 1
+      }
+    ],
+    "queries_dropped": 0,
+    "db_ms": 3.1,
+    "events": [
+      {
+        "level": "ERROR",
+        "target": "RuntimeException",
+        "message": "Kuota kelas penuh"
+      }
+    ]
+  },
+  {
+    "seq": 41,
+    "request_id": "af17042e-ce5c-4aae-b5a9-46e5d530309c",
+    "method": "GET",
+    "route": "/kelas/{kelas}",
+    "path": "/kelas/5",
+    "query": "page=2&signature=[disensor]",
+    "page": "/kelas/5",
+    "status": 200,
+    "request_headers": [
+      [
+        "host",
+        "app.test"
+      ],
+      [
+        "user-agent",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+      ],
+      [
+        "accept",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      ],
+      [
+        "accept-language",
+        "en-us,en;q=0.5"
+      ],
+      [
+        "referer",
+        "https://app.test/kelas/5?tab=materi"
+      ],
+      [
+        "cookie",
+        "[disensor]"
+      ],
+      [
+        "authorization",
+        "[disensor]"
+      ],
+      [
+        "x-request-id",
+        "af17042e-ce5c-4aae-b5a9-46e5d530309c"
+      ]
+    ],
+    "response_headers": [
+      [
+        "cache-control",
+        "no-cache, private"
+      ],
+      [
+        "date",
+        "Sun, 06 Dec 2026 12:05:12 GMT"
+      ],
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "x-request-id",
+        "af17042e-ce5c-4aae-b5a9-46e5d530309c"
+      ],
+      [
+        "set-cookie",
+        "[disensor]"
+      ]
+    ],
+    "started_ms": 1796558712925,
+    "duration_ms": 14.635756,
+    "queries": [
+      {
+        "sql": "select * from \"kelas\" where \"id\" = ? limit 1",
+        "duration_ms": 1.84,
+        "rows_returned": null,
+        "rows_affected": null,
+        "repeated": 1
+      },
+      {
+        "sql": "select * from \"users\" where \"users\".\"id\" = ? limit 1",
+        "duration_ms": 0.42,
+        "rows_returned": null,
+        "rows_affected": null,
+        "repeated": 4
+      },
+      {
+        "sql": "select * from \"users\" where \"users\".\"id\" = ? limit 1",
+        "duration_ms": 0.39,
+        "rows_returned": null,
+        "rows_affected": null,
+        "repeated": 4
+      },
+      {
+        "sql": "select * from \"users\" where \"users\".\"id\" = ? limit 1",
+        "duration_ms": 0.4,
+        "rows_returned": null,
+        "rows_affected": null,
+        "repeated": 4
+      },
+      {
+        "sql": "select * from \"users\" where \"users\".\"id\" = ? limit 1",
+        "duration_ms": 0.37,
+        "rows_returned": null,
+        "rows_affected": null,
+        "repeated": 4
+      }
+    ],
+    "queries_dropped": 0,
+    "db_ms": 3.4200000000000004,
+    "events": [
+      {
+        "level": "WARN",
+        "target": "stack",
+        "message": "Kelas 5 belum punya silabus"
+      }
+    ]
+  }
+]

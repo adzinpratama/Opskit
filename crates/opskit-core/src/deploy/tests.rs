@@ -300,3 +300,24 @@ async fn rollback_returns_to_the_previous_release_and_old_ones_are_pruned() {
         Err(DeployError::UnknownRelease(_))
     ));
 }
+
+#[test]
+fn finds_laravel_php_migrations_in_the_migrations_folder_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let migrations = dir.path().join("database/migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(
+        migrations.join("2026_12_01_000000_create_users_table.php"),
+        b"<?php",
+    )
+    .unwrap();
+    std::fs::write(migrations.join("README.md"), b"").unwrap();
+    let config = CONFIG.replace(
+        r#"migrations = "src""#,
+        r#"migrations = "database/migrations""#,
+    );
+    let ops = Ops::parse(&config, Path::new("ops.toml"), dir.path().to_path_buf()).unwrap();
+    let target = FakeTarget::default();
+    let d = deployer(&ops, &target, Arc::new(FakeRunner::default()));
+    assert_eq!(d.migrations(), ["2026_12_01_000000_create_users_table.php"]);
+}

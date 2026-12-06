@@ -1,0 +1,57 @@
+# Contoh ops.toml untuk aplikasi Laravel + PostgreSQL yang memakai paket opskit/opskit-laravel
+# (packages/opskit-laravel) dengan prefix metrik bawaan "laravel".
+# Di aplikasi: OPSKIT_ENABLED=true dan OPSKIT_CACHE_STORE=redis di .env.
+
+[project]
+name = "myapp"
+
+[app]
+base_url = "http://127.0.0.1:8000"
+health = "/up"                                  # rute health bawaan Laravel 11+
+# Vhost nginx internal (listen 127.0.0.1:8081) yang hanya meneruskan /metrics dan /requests ke
+# PHP-FPM. /requests diturunkan otomatis dari alamat ini (/metrics → /requests).
+metrics_url = "http://127.0.0.1:8081/metrics"
+# Bila OPSKIT_PATH=/_opskit: metrics_url = "http://127.0.0.1:8081/_opskit/metrics"
+
+[http]                                          # nama metrik dari opskit-laravel
+requests = "laravel_http_requests_total"
+duration = "laravel_http_request_duration_seconds"
+
+[database]
+url_env = "DATABASE_URL"                        # Laravel biasanya memakai DB_*; isi DATABASE_URL di .env
+env_file = ".env"
+schemas = ["public"]
+slow_query_ms = 100
+
+[logs]
+source = "file"
+path = "storage/logs/laravel.log"
+
+[[panels]]
+title = "Latensi p95"
+group = "overview"
+metric = "laravel_http_request_duration_seconds"
+kind = "quantile"
+q = 0.95
+unit = "seconds"
+warn_above = 1.0
+
+[[panels]]
+title = "Error 5xx"
+group = "overview"
+metric = "laravel_http_requests"
+kind = "ratio"
+unit = "percent"
+warn_above = 1.0
+[panels.where]
+status = "500"
+
+[targets.prod]
+kind = "ssh"
+host = "myapp-prod"                             # alias di ~/.ssh/config
+root = "/var/www/myapp"
+restart = "sudo systemctl reload php8.3-fpm"
+health_url = "http://127.0.0.1/up"
+[targets.prod.monitor]                          # dibaca lewat: ssh -N -L 18081:127.0.0.1:8081 myapp-prod
+metrics_url = "http://127.0.0.1:18081/metrics"
+logs = { source = "file", path = "/var/www/myapp/storage/logs/laravel.log" }   # dibaca di server lewat ssh

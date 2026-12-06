@@ -65,6 +65,23 @@ Metrik milik aplikasi didaftarkan dengan `telemetry.register(name, help, metric)
 
 Pakai label yang nilainya sedikit, seperti jenis atau status. ID dan pengguna jangan dijadikan label.
 
+## Menyiapkan aplikasi Laravel
+
+Paket Composer [packages/opskit-laravel](packages/opskit-laravel/README.md) menyediakan `GET /metrics` dan `GET /requests` dengan format yang sama dengan `opskit-axum`, untuk Laravel 10 sampai 12 (PHP 8.2+).
+
+```bash
+composer require opskit/opskit-laravel
+```
+
+```dotenv
+OPSKIT_ENABLED=true
+OPSKIT_CACHE_STORE=redis     # PHP-FPM tidak berbagi memori: catatan dan penghitung disimpan di cache
+```
+
+Endpoint hanya melayani peer loopback (`REMOTE_ADDR`) dan menolak request yang membawa header proxy. Tetap sajikan dari vhost atau port internal tersendiri. Di `ops.toml`, pakai `laravel_http_requests_total` dan `laravel_http_request_duration_seconds`. Contohnya ada di [examples/ops.laravel.toml](examples/ops.laravel.toml).
+
+Log Laravel (`storage/logs/laravel.log`, format teks bawaan maupun JSON Monolog) dibaca `opskit logs` beserta levelnya. Paket ini menambahkan `request_id` ke konteks log, jadi `opskit trace <id>` juga jalan. Untuk peringatan migrasi saat deploy, isi `[deploy].migrations = "database/migrations"`: file `.php` di sana ikut dihitung.
+
 ## ops.toml
 
 Contoh lengkap dengan komentar ada di [examples/ops.toml](examples/ops.toml). Hanya `[project]` dan `[app]` yang wajib.

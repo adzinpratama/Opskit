@@ -639,7 +639,10 @@ impl<'a> Deployer<'a> {
             return Vec::new();
         };
         let mut out = Vec::new();
-        collect_migrations(&self.ops.root.join(dir), false, &mut out);
+        let root = self.ops.root.join(dir);
+        // `migrations = "database/migrations"` (Laravel) menunjuk foldernya langsung.
+        let is_migrations = root.file_name().is_some_and(|n| n == "migrations");
+        collect_migrations(&root, is_migrations, &mut out);
         out.sort();
         out
     }
@@ -710,6 +713,9 @@ fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// File migrasi: SQL (sqlx, dbmate, …) dan PHP (Laravel `database/migrations/*.php`).
+const MIGRATION_EXTENSIONS: [&str; 2] = [".sql", ".php"];
+
 fn collect_migrations(dir: &Path, in_migrations: bool, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -719,7 +725,7 @@ fn collect_migrations(dir: &Path, in_migrations: bool, out: &mut Vec<String>) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
             collect_migrations(&path, name == "migrations", out);
-        } else if in_migrations && name.ends_with(".sql") {
+        } else if in_migrations && MIGRATION_EXTENSIONS.iter().any(|ext| name.ends_with(ext)) {
             out.push(name);
         }
     }

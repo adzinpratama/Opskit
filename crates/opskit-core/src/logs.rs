@@ -1,5 +1,6 @@
 //! Log aplikasi: membaca dari file/journald/docker/perintah (lokal atau lewat SSH), mengurai
-//! baris `tracing` JSON (atau teks biasa), dan menyaring per level, modul, atau `request_id`.
+//! baris `tracing` JSON, Monolog (Laravel) JSON atau teks, atau teks biasa, lalu menyaring per
+//! level, modul, atau `request_id`.
 
 use std::process::Stdio;
 
@@ -28,9 +29,21 @@ impl Level {
             "trace" => Some(Self::Trace),
             "debug" => Some(Self::Debug),
             "info" => Some(Self::Info),
+            // `notice` dan tiga level teratas berasal dari Monolog/syslog.
+            "notice" => Some(Self::Info),
             "warn" | "warning" => Some(Self::Warn),
-            "error" => Some(Self::Error),
+            "error" | "critical" | "alert" | "emergency" => Some(Self::Error),
             _ => None,
+        }
+    }
+
+    /// Level angka Monolog (`100` debug … `600` emergency).
+    fn from_monolog(n: u64) -> Self {
+        match n {
+            0..=199 => Self::Debug,
+            200..=299 => Self::Info,
+            300..=399 => Self::Warn,
+            _ => Self::Error,
         }
     }
 
@@ -58,8 +71,9 @@ pub struct LogLine {
     pub raw: String,
 }
 
-/// Mengurai satu baris: JSON `tracing-subscriber` (`fields`, `span`, `spans`), selain itu teks
-/// dengan level yang dikenali dari kata pertama yang cocok.
+/// Mengurai satu baris: JSON `tracing-subscriber` (`fields`, `span`, `spans`), JSON Monolog
+/// (`level_name`, `channel`, `context`, `extra`), teks Monolog (`[waktu] kanal.LEVEL: pesan`),
+/// selain itu teks dengan level yang dikenali dari kata pertama yang cocok.
 pub fn parse_line(raw: &str) -> LogLine {
     let raw = strip_ansi(raw.trim_end());
     if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) {
@@ -70,40 +84,48 @@ pub fn parse_line(raw: &str) -> LogLine {
             .map(display)
             .unwrap_or_default();
         let request_id = find_request_id(&Value::Object(obj.clone()));
-        let extra = fields
-            .map(|f| {
-                f.iter()
-                    .filter(|(k, _)| k.as_str() != "message")
-                    .map(|(k, v)| (k.clone(), display(v)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // tracing: `fields`; Monolog: `context` lalu `extra`.
+        let extra = [
+            fields,
+            obj.get("context").and_then(Value::as_object),
+            obj.get("extra").and_then(Value::as_object),
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(|f| f.iter())
+        .filter(|(k, _)| k.as_str() != "message")
+        .map(|(k, v)| (k.clone(), display(v)))
+        .collect();
+        let level = match obj.get("level") {
+            Some(Value::String(s)) => Level::parse(s),
+            Some(Value::Number(n)) => n.as_u64().map(Level::from_monolog),
+            _ => None,
+        }
+        .or_else(|| {
+            obj.get("level_name")
+                .and_then(Value::as_str)
+                .and_then(Level::parse)
+        });
+        let text = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|k| obj.get(*k).and_then(Value::as_str))
+                .map(str::to_owned)
+        };
         return LogLine {
-            timestamp: obj
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            level: obj
-                .get("level")
-                .and_then(Value::as_str)
-                .and_then(Level::parse),
-            target: obj.get("target").and_then(Value::as_str).map(str::to_owned),
+            timestamp: text(&["timestamp", "datetime"]),
+            level,
+            target: text(&["target", "channel"]),
             message,
             request_id,
             fields: extra,
             raw,
         };
     }
+    if let Some(line) = parse_monolog_text(&raw) {
+        return line;
+    }
     let level = raw.split_whitespace().take(4).find_map(Level::parse);
-    let request_id = raw
-        .split("request_id=")
-        .nth(1)
-        .map(|rest| {
-            rest.chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty());
+    let request_id = text_request_id(&raw);
     LogLine {
         timestamp: None,
         level,
@@ -113,6 +135,43 @@ pub fn parse_line(raw: &str) -> LogLine {
         fields: Vec::new(),
         raw,
     }
+}
+
+/// `request_id=abc` (tracing teks) atau `"request_id":"abc"` (konteks JSON di teks Monolog).
+fn text_request_id(raw: &str) -> Option<String> {
+    ["request_id=", "\"request_id\":\""]
+        .iter()
+        .find_map(|marker| raw.split(marker).nth(1))
+        .map(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+}
+
+/// Format teks bawaan Laravel/Monolog: `[2026-12-06 10:00:00] local.ERROR: pesan {konteks} []`.
+fn parse_monolog_text(raw: &str) -> Option<LogLine> {
+    let rest = raw.strip_prefix('[')?;
+    let (timestamp, rest) = rest.split_once("] ")?;
+    let (head, message) = rest.split_once(": ")?;
+    let (channel, level) = head.rsplit_once('.')?;
+    if channel.is_empty() || channel.contains(' ') {
+        return None;
+    }
+    let level = Level::parse(level)?;
+    Some(LogLine {
+        timestamp: Some(timestamp.to_owned()),
+        level: Some(level),
+        target: Some(channel.to_owned()),
+        message: message
+            .trim_end_matches(" [] []")
+            .trim_end_matches(" []")
+            .to_owned(),
+        request_id: text_request_id(raw),
+        fields: Vec::new(),
+        raw: raw.to_owned(),
+    })
 }
 
 /// Membuang kode warna ANSI (`ESC[…m`), mis. dari log development yang disalin `tee`.
@@ -334,6 +393,41 @@ mod tests {
         };
         assert!(by_id.matches(&parse_line(JSON)));
         assert!(!by_id.matches(&l));
+    }
+
+    #[test]
+    fn parses_monolog_json() {
+        let l = parse_line(
+            r#"{"message":"kuota hampir habis","context":{"request_id":"9b1c-77","user_id":41},"level":300,"level_name":"WARNING","channel":"local","datetime":"2026-12-06T10:00:00.123456+07:00","extra":{}}"#,
+        );
+        assert_eq!(l.level, Some(Level::Warn));
+        assert_eq!(l.message, "kuota hampir habis");
+        assert_eq!(l.target.as_deref(), Some("local"));
+        assert_eq!(
+            l.timestamp.as_deref(),
+            Some("2026-12-06T10:00:00.123456+07:00")
+        );
+        assert_eq!(l.request_id.as_deref(), Some("9b1c-77"));
+        assert!(l.fields.contains(&("user_id".to_owned(), "41".to_owned())));
+        let critical = parse_line(r#"{"message":"x","level_name":"CRITICAL","channel":"app"}"#);
+        assert_eq!(critical.level, Some(Level::Error));
+    }
+
+    #[test]
+    fn parses_monolog_text() {
+        let l = parse_line(
+            r#"[2026-12-06 10:00:00] production.ERROR: SQLSTATE[08006] koneksi gagal {"request_id":"a1b2-c3","exception":"[object] (PDOException(code: 7))"} []"#,
+        );
+        assert_eq!(l.level, Some(Level::Error));
+        assert_eq!(l.target.as_deref(), Some("production"));
+        assert_eq!(l.timestamp.as_deref(), Some("2026-12-06 10:00:00"));
+        assert_eq!(l.request_id.as_deref(), Some("a1b2-c3"));
+        assert!(l.message.starts_with("SQLSTATE[08006] koneksi gagal"));
+        let notice = parse_line("[2026-12-06 10:00:01] local.NOTICE: jadwal dilewati");
+        assert_eq!(notice.level, Some(Level::Info));
+        assert_eq!(notice.message, "jadwal dilewati");
+        // Bukan Monolog: tetap jatuh ke pengurai teks biasa.
+        assert_eq!(parse_line("[worker 3] mulai").level, None);
     }
 
     #[test]
