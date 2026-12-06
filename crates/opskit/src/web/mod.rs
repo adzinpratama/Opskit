@@ -42,6 +42,8 @@ pub struct WebState {
     inspector: Option<Arc<Inspector>>,
     monitor: Arc<Monitor>,
     http: reqwest::Client,
+    /// Ambang query lambat dari `[database].slow_query_ms`.
+    slow_query_ms: f64,
 }
 
 pub async fn serve(
@@ -63,6 +65,7 @@ pub async fn serve(
         },
         None => None,
     };
+    let slow_query_ms = ops.slow_query_ms();
     let mut collector = Collector::new(ops, target.as_deref()).await?;
     let (tx, latest) = watch::channel(None);
     tokio::spawn(async move {
@@ -79,6 +82,7 @@ pub async fn serve(
         inspector,
         monitor,
         http: reqwest::Client::new(),
+        slow_query_ms,
     });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Dashboard: http://{addr}  (Ctrl+C untuk berhenti)");
@@ -212,6 +216,7 @@ async fn meta(State(st): State<WebState>) -> Json<serde_json::Value> {
         "probes": probes,
         "requests": st.monitor.requests_url.is_some(),
         "logs": st.monitor.logs.is_some(),
+        "slow_query_ms": st.slow_query_ms,
     }))
 }
 
@@ -300,6 +305,7 @@ mod tests {
             latest,
             inspector: None,
             http: reqwest::Client::new(),
+            slow_query_ms: 100.0,
             monitor: Arc::new(Monitor {
                 base_url: "http://127.0.0.1:3000".into(),
                 health: "/health".into(),

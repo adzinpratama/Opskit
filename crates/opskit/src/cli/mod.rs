@@ -6,6 +6,7 @@ mod doctor;
 mod logs;
 mod metrics;
 mod requests;
+mod slow;
 mod status;
 
 pub(crate) use db::flag_text;
@@ -71,6 +72,21 @@ enum Command {
         #[arg(long, short)]
         detail: bool,
     },
+    /// Query paling lambat dari request terbaru, beserta rute dan halaman asalnya (butuh catatan
+    /// request dari `opskit-axum` atau `opskit-laravel`).
+    SlowQueries {
+        /// Urutan: eksekusi terlama, rata-rata, total waktu, atau paling sering.
+        #[arg(long, value_enum, default_value_t = SlowOrder::Max)]
+        by: SlowOrder,
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: usize,
+        /// Hanya query yang pernah mencapai ambang `[database].slow_query_ms`.
+        #[arg(long)]
+        slow_only: bool,
+        /// Batasi ke satu rute, mis. "GET /api/v1/sessions/{id}".
+        #[arg(long)]
+        route: Option<String>,
+    },
     /// Semua log satu request (`request_id` dari respons error atau header x-request-id).
     Trace {
         request_id: String,
@@ -131,6 +147,14 @@ enum DbCommand {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum SlowOrder {
+    Max,
+    Mean,
+    Total,
+    Calls,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -226,6 +250,12 @@ pub async fn run(cli: Cli) -> AppResult {
             limit,
             detail,
         } => requests::run(&ctx, route.as_deref(), limit, detail).await,
+        Command::SlowQueries {
+            by,
+            limit,
+            slow_only,
+            route,
+        } => slow::run(&ctx, by, limit, slow_only, route.as_deref()).await,
         Command::Trace { request_id, lines } => logs::trace(&ctx, &request_id, lines).await,
         Command::Doctor => doctor::run(&ctx).await,
         Command::Deploy(cmd) => deploy::run(&ctx, cmd).await,

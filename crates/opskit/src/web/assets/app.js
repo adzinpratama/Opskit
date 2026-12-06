@@ -38,6 +38,7 @@ const ICON = {
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   play: '<path d="M6 3l14 9-14 9V3z"/>',
+  timer: '<path d="M10 2h4"/><path d="m12 14 3-3"/><circle cx="12" cy="14" r="8"/>',
 };
 const SVG = "http://www.w3.org/2000/svg";
 function icon(name, cls = "icon") {
@@ -210,6 +211,7 @@ const store = {
   probes: [],
   hasRequests: true,
   hasLogs: false,
+  slowMs: 100,
 };
 
 /** ID stabil lintas restart aplikasi (`seq` mulai lagi dari 1 setelah restart). */
@@ -226,6 +228,7 @@ async function loadMeta() {
     store.probes = m.probes || [];
     store.hasRequests = m.requests;
     store.hasLogs = m.logs;
+    if (typeof m.slow_query_ms === "number") store.slowMs = m.slow_query_ms;
   } catch { /* meta opsional */ }
 }
 
@@ -295,6 +298,8 @@ function groupByPage(items, reqOf) {
 const prefs = {
   mode: loadPref("opskit.mode", "page"),
   probes: loadPref("opskit.probes", "0") === "1",
+  slowSort: loadPref("opskit.slowSort", "max"),
+  slowOnly: loadPref("opskit.slowOnly", "0") === "1",
 };
 function loadPref(key, fallback) {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
@@ -328,6 +333,7 @@ const VIEWS = {
   routes: { title: "Rute", sub: "Metrik per rute; terakhir diakses di atas. Klik rute untuk melihat request-nya" },
   requests: { title: "Request", sub: "Request terbaru di atas, dengan jam dan halaman asal", records: true },
   queries: { title: "Query", sub: "Query SQL dari request terbaru, dikelompokkan menurut halaman", records: true },
+  slow: { title: "Query lambat", sub: "Query yang sama digabung dan diurutkan dari yang paling lambat, dengan rute dan halaman asalnya", records: true },
   warnings: { title: "Peringatan", sub: "Event WARN dan ERROR yang terjadi selama request", records: true },
   request: { title: "Request", sub: "" },
   logs: { title: "Log", sub: "Log aplikasi langsung" },
@@ -391,6 +397,11 @@ function applyRoute() {
   $("back").hidden = route.view !== "request";
   $("toolbar").hidden = !meta.records;
   $("probes-toggle").hidden = route.view !== "requests";
+  const slowView = route.view === "slow";
+  $("mode").hidden = slowView;
+  $("slow-sort").hidden = !slowView;
+  $("slow-only-toggle").hidden = !slowView;
+  $("slow-only-label").textContent = `Hanya ≥ ${fmt.ms(store.slowMs)}`;
   renderChips();
   if (route.view === "logs") { startLogs(); redrawLogs(); }
   if (changedView) {
@@ -542,6 +553,8 @@ function updateCounts() {
   $("count-requests").textContent = store.loaded ? fmt.num(visible.length) : "";
   $("count-queries").textContent = store.loaded ? fmt.num(q) : "";
   $("count-warnings").textContent = store.loaded && w ? fmt.num(w) : "";
+  const slow = slowStats(visible).filter((g) => g.slowCalls > 0).length;
+  $("count-slow").textContent = store.loaded && slow ? fmt.num(slow) : "";
 }
 
 function onRequestsChanged(fresh) {
@@ -553,6 +566,180 @@ function onRequestsChanged(fresh) {
     dot.classList.add("blip");
   }
   if (VIEWS[route.view].records || route.view === "request") render();
+}
+
+// ── Query lambat ────────────────────────────────────────────────────────────
+/** Teks SQL dengan spasi dirapikan: kunci pengelompokan (sama dengan `opskit-core`). */
+const sqlKey = (sql) => sql.replace(/\s+/g, " ").trim();
+/** Rute/halaman asal yang ditampilkan sebelum "lainnya". */
+const ORIGINS_SHOWN = 6;
+/** Query yang dibuka rinciannya (kunci SQL). */
+const slowOpen = new Set();
+/** Sebelum pengguna membuka/menutup apa pun, rincian query teratas dibuka otomatis. */
+let slowTouched = false;
+const slowPlans = new Map();
+
+function addOrigin(map, name, ms) {
+  const o = map.get(name) || { name, calls: 0, max: 0, total: 0 };
+  o.calls++;
+  o.total += ms;
+  o.max = Math.max(o.max, ms);
+  map.set(name, o);
+}
+
+/** Query dari `records` dikelompokkan per teks SQL, dengan statistik dan rute/halaman asalnya. */
+function slowStats(records) {
+  const groups = new Map();
+  for (const r of records) {
+    for (const q of r.queries) {
+      const key = sqlKey(q.sql);
+      let g = groups.get(key);
+      if (!g) {
+        g = { key, sql: q.sql.trim(), times: [], routes: new Map(), pages: new Map(), slowest: null, slowestMs: -1, last: 0 };
+        groups.set(key, g);
+      }
+      const ms = q.duration_ms;
+      g.times.push(ms);
+      addOrigin(g.routes, `${r.method} ${r.route}`, ms);
+      if (r.page) addOrigin(g.pages, pageKey(r.page), ms);
+      if (ms > g.slowestMs) { g.slowestMs = ms; g.slowest = r; }
+      g.last = Math.max(g.last, r.started_ms);
+    }
+  }
+  const byMax = (a, b) => b.max - a.max;
+  return [...groups.values()].map((g) => {
+    const t = g.times.sort((a, b) => a - b);
+    const total = t.reduce((a, b) => a + b, 0);
+    return {
+      key: g.key, sql: g.sql, calls: t.length, max: t[t.length - 1], mean: total / t.length,
+      p95: t[Math.max(1, Math.min(t.length, Math.ceil(t.length * 0.95))) - 1], total,
+      slowCalls: t.filter((x) => x >= store.slowMs).length,
+      routes: [...g.routes.values()].sort(byMax), pages: [...g.pages.values()].sort(byMax),
+      slowest: g.slowest, last: g.last,
+    };
+  });
+}
+
+const SLOW_SORT = {
+  max: (a, b) => b.max - a.max,
+  mean: (a, b) => b.mean - a.mean,
+  total: (a, b) => b.total - a.total,
+  calls: (a, b) => b.calls - a.calls || b.max - a.max,
+};
+
+/** Asal query `pg_stat_statements` di catatan request (dipakai menu Query teratas). */
+let originCache = { version: -1, map: new Map() };
+function originsOf(sql) {
+  if (originCache.version !== store.version) {
+    const map = new Map();
+    for (const g of slowStats(store.list)) map.set(g.key.toLowerCase(), g);
+    originCache = { version: store.version, map };
+  }
+  return originCache.map.get(sqlKey(sql).toLowerCase()) || null;
+}
+
+function meter(value, max, hot) {
+  const pct = max > 0 ? Math.max(1, (value / max) * 100) : 0;
+  return h("span", { class: "meter-track", "aria-hidden": "true" },
+    h("span", { class: "meter-fill" + (hot ? " hot" : ""), style: `width:${pct.toFixed(2)}%` }));
+}
+
+function renderSlow() {
+  const records = filteredRequests();
+  let list = slowStats(records).filter((g) => !search ||
+    search.split(/\s+/).every((t) => `${g.sql} ${g.routes.map((o) => o.name).join(" ")} ${g.pages.map((o) => o.name).join(" ")}`.toLowerCase().includes(t)));
+  if (prefs.slowOnly) list = list.filter((g) => g.slowCalls > 0);
+  list.sort(SLOW_SORT[prefs.slowSort] || SLOW_SORT.max);
+  if (!store.hasRequests || (store.error && !store.list.length) || !store.loaded) {
+    return fill("slow", recordsBody("slow", [], (x) => x, [], "", () => null, ""));
+  }
+  if (!list.length) {
+    return fill("slow", h("div", { class: "list" }, h("div", { class: "empty" },
+      prefs.slowOnly ? `Tidak ada query yang mencapai ${fmt.ms(store.slowMs)} di ${records.length} request terakhir`
+        : search ? "Tidak ada query yang cocok" : "Belum ada query tercatat")));
+  }
+  const metric = { max: "max", mean: "mean", total: "total", calls: "max" }[prefs.slowSort] || "max";
+  const top = Math.max(...list.map((g) => g[metric]));
+  const label = { max: "Terlama", mean: "Rata-rata", total: "Total", calls: "Terlama" }[prefs.slowSort] || "Terlama";
+  if (!slowTouched && !slowOpen.size) slowOpen.add(list[0].key);
+  const rows = [];
+  list.forEach((g, i) => {
+    const open = slowOpen.has(g.key);
+    const toggle = () => {
+      slowTouched = true;
+      if (open) slowOpen.delete(g.key); else slowOpen.add(g.key);
+      render();
+    };
+    const origin = [
+      `${g.routes.length} rute`,
+      g.pages.length ? `${g.pages.length} halaman` : "tanpa halaman",
+      g.routes[0] ? `terlama dari ${g.routes[0].name}` : null,
+    ].filter(Boolean).join(" · ");
+    rows.push(h("button", {
+        type: "button", class: rowClass("slow:" + g.key) + " slow-cols slow-row", "aria-expanded": String(open),
+        on: { click: toggle },
+      },
+      h("span", { class: "rank" }, String(i + 1)),
+      h("span", { class: "meter" },
+        h("span", { class: "mono " + (g.max >= store.slowMs ? "warn" : "") }, fmt.ms(g[metric])),
+        meter(g[metric], top, g.max >= store.slowMs)),
+      h("span", { class: "mono r" }, fmt.ms(prefs.slowSort === "mean" ? g.max : g.mean)),
+      h("span", { class: "mono r muted" }, `${g.calls}×`),
+      h("span", { class: "cell-main" },
+        h("span", { class: "sql-line" }, g.key),
+        h("span", { class: "cell-sub" }, origin)),
+      icon("chevron", "icon caret")));
+    if (open) rows.push(slowDetail(g));
+  });
+  const second = prefs.slowSort === "mean" ? "Terlama" : "Rata-rata";
+  fill("slow",
+    h("div", { class: "list" },
+      h("div", { class: "cols slow-cols", "aria-hidden": "true" },
+        h("span", { class: "r" }, "#"), h("span", {}, label), h("span", { class: "r" }, second),
+        h("span", { class: "r" }, "Panggil"), h("span", {}, "Query"), h("span")),
+      rows),
+    h("p", { class: "muted" }, `Dari ${fmt.num(records.length)} request yang tercatat di dashboard ini · ambang lambat ${fmt.ms(store.slowMs)} ([database].slow_query_ms)`));
+}
+
+function originList(title, list, view, param, emptyText) {
+  const max = Math.max(0, ...list.map((o) => o.total));
+  const shown = list.slice(0, ORIGINS_SHOWN);
+  return h("div", {},
+    h("h3", {}, title),
+    list.length
+      ? h("div", {}, shown.map((o) => h("div", { class: "origin" },
+          h("a", { href: hrefFor(view, { [param]: o.name }), title: o.name }, o.name),
+          h("span", { class: "stats" }, `${o.calls}× · maks ${fmt.ms(o.max)} · total ${fmt.ms(o.total)}`),
+          meter(o.total, max, o.max >= store.slowMs))),
+          list.length > shown.length ? h("div", { class: "origin muted" }, `+${list.length - shown.length} lainnya`) : null)
+      : h("div", { class: "muted" }, emptyText));
+}
+
+function slowDetail(g) {
+  const s = g.slowest;
+  const plan = slowPlans.get(g.key);
+  return h("div", { class: "slow-detail" },
+    h("pre", { class: "mono sqltext" }, g.sql),
+    h("div", { class: "facts" },
+      h("div", { class: "k" }, "Terlama"), h("div", { class: "v" }, fmt.ms(g.max)),
+      h("div", { class: "k" }, "Rata-rata · p95"), h("div", { class: "v" }, `${fmt.ms(g.mean)} · ${fmt.ms(g.p95)}`),
+      h("div", { class: "k" }, "Total waktu"), h("div", { class: "v" }, `${fmt.ms(g.total)} dalam ${g.calls} eksekusi`),
+      h("div", { class: "k" }, `≥ ${fmt.ms(store.slowMs)}`), h("div", { class: "v" }, `${g.slowCalls} eksekusi`),
+      h("div", { class: "k" }, "Eksekusi terlama"), h("div", { class: "v" },
+        h("a", { href: hrefFor("request", { tab: "queries" }, s.id) }, `${s.method} ${s.path}`),
+        h("span", { class: "muted" }, ` · ${fmt.clock(s.started_ms)}` + (s.page ? ` · dari ${s.page}` : "")))),
+    h("div", { class: "origins" },
+      originList("Rute asal", g.routes, "requests", "route", "—"),
+      originList("Halaman (menu) asal", g.pages, "requests", "page", "Tidak ada request dengan header Referer: dipanggil dari luar browser")),
+    h("div", { class: "slow-actions" },
+      h("button", { type: "button", class: "btn small", on: { click: async () => {
+        slowPlans.set(g.key, h("div", { class: "muted" }, "Menyusun rencana…"));
+        lastSig = ""; render();
+        slowPlans.set(g.key, await explainNodes(g.sql));
+        lastSig = ""; render();
+      } } }, plan ? "Muat ulang rencana" : "Rencana"),
+      copyButton(g.sql, "Salin SQL")),
+    plan ? h("div", { class: "plan" }, plan) : null);
 }
 
 // ── Detail request ──────────────────────────────────────────────────────────
@@ -907,8 +1094,17 @@ function renderTop(snap) {
     h("td", { class: "num" }, fmt.num(q.calls)),
     h("td", { class: "num" }, fmt.ratio(q.hit_ratio)),
     h("td", {}, q.flags.map((f) => h("span", { class: "flag" }, FLAG[f] || f))),
-    h("td", { class: "sql" }, q.query)));
+    h("td", { class: "sql" }, q.query, topOrigin(q.query))));
   fill("top", table([["Total", "num"], ["Rata-rata", "num"], ["Panggil", "num"], ["Cache", "num"], ["Tanda"], ["Query"]], rows));
+}
+
+/** "dari rute … · halaman …" bila query ini juga tertangkap di catatan request. */
+function topOrigin(sql) {
+  const g = originsOf(sql);
+  if (!g) return null;
+  const parts = [g.routes[0] && `dari ${g.routes[0].name}`, g.pages[0] && `halaman ${g.pages[0].name}`].filter(Boolean);
+  const more = g.routes.length + g.pages.length - parts.length;
+  return h("span", { class: "origin-line" }, parts.join(" · ") + (more > 0 ? ` · +${more} lainnya` : ""));
 }
 
 async function explainTop(sql) {
@@ -958,7 +1154,7 @@ function renderQueues(snap) {
 let latest = null;
 let paused = false;
 
-const RECORD_RENDER = { requests: renderRequests, queries: renderQueries, warnings: renderWarnings, request: renderDetail };
+const RECORD_RENDER = { requests: renderRequests, queries: renderQueries, slow: renderSlow, warnings: renderWarnings, request: renderDetail };
 const SNAP_RENDER = { overview: renderOverview, routes: renderRoutes, top: renderTop, activity: renderActivity, queues: renderQueues };
 
 function render() {
@@ -966,7 +1162,8 @@ function render() {
   const v = route.view;
   if (RECORD_RENDER[v]) {
     // Render ulang hanya bila ada yang berubah, agar hover, fokus, dan animasi tidak terganggu.
-    const sig = [v, route.id, JSON.stringify(route.params), store.version, prefs.mode, prefs.probes, search].join("|");
+    const sig = [v, route.id, JSON.stringify(route.params), store.version, prefs.mode, prefs.probes, search,
+      prefs.slowSort, prefs.slowOnly, [...slowOpen].join(",")].join("|");
     if (sig === lastSig) return;
     lastSig = sig;
     animateNew = lastPainted.view === v && lastPainted.version >= 0 && lastPainted.version < store.version;
@@ -1072,6 +1269,18 @@ $("show-probes").addEventListener("change", (e) => {
   prefs.probes = e.target.checked;
   savePref("opskit.probes", prefs.probes ? "1" : "0");
   updateCounts();
+  render();
+});
+$("slow-sort").value = prefs.slowSort;
+$("slow-sort").addEventListener("change", (e) => {
+  prefs.slowSort = e.target.value;
+  savePref("opskit.slowSort", prefs.slowSort);
+  render();
+});
+$("slow-only").checked = prefs.slowOnly;
+$("slow-only").addEventListener("change", (e) => {
+  prefs.slowOnly = e.target.checked;
+  savePref("opskit.slowOnly", prefs.slowOnly ? "1" : "0");
   render();
 });
 let searchTimer = null;

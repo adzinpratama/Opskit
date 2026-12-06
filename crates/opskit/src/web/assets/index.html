@@ -27,6 +27,7 @@
         <span class="nav-label">Catatan</span>
         <a href="#requests" data-view="requests" data-icon="requests">Request<span class="count" id="count-requests"></span></a>
         <a href="#queries" data-view="queries" data-icon="database">Query<span class="count" id="count-queries"></span></a>
+        <a href="#slow" data-view="slow" data-icon="timer">Query lambat<span class="count" id="count-slow"></span></a>
         <a href="#warnings" data-view="warnings" data-icon="alert">Peringatan<span class="count" id="count-warnings"></span></a>
         <a href="#logs" data-view="logs" data-icon="logs">Log</a>
       </div>
@@ -68,6 +69,16 @@
           <button type="button" role="radio" data-mode="page">Per halaman</button>
           <button type="button" role="radio" data-mode="time">Urut waktu</button>
         </div>
+        <select id="slow-sort" aria-label="Urutkan">
+          <option value="max">Eksekusi terlama</option>
+          <option value="mean">Rata-rata terlama</option>
+          <option value="total">Total waktu terbesar</option>
+          <option value="calls">Paling sering</option>
+        </select>
+        <label class="check" id="slow-only-toggle">
+          <input type="checkbox" id="slow-only">
+          <span id="slow-only-label">Hanya yang lambat</span>
+        </label>
         <label class="check" id="probes-toggle">
           <input type="checkbox" id="show-probes">
           <span>Probe opskit</span>
@@ -98,6 +109,7 @@
 
       <section data-panel="requests" hidden><div id="requests"></div></section>
       <section data-panel="queries" hidden><div id="queries"></div></section>
+      <section data-panel="slow" hidden><div id="slow"></div></section>
       <section data-panel="warnings" hidden><div id="warnings"></div></section>
       <section data-panel="request" hidden><div id="request"></div></section>
 

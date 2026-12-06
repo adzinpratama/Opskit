@@ -110,6 +110,7 @@ Field yang salah ketik langsung ditolak saat dimuat. Secret tidak pernah ditulis
 | `opskit logs -f --level warn` | Log aplikasi, lokal atau lewat SSH |
 | `opskit trace <request_id>` | Semua log satu request |
 | `opskit requests --route "GET /x/{id}" --detail` | Request terbaru per rute dengan query SQL-nya (butuh `with_request_log`) |
+| `opskit slow-queries --by max\|mean\|total\|calls --slow-only` | Query paling lambat dari request terbaru, digabung per teks SQL, dengan rute dan halaman (menu) asalnya serta request terlamanya. Ambang lambat dari `[database].slow_query_ms`. Di `opskit web`: menu Query lambat; menu Query teratas juga menampilkan asal rute/halaman bila query-nya tertangkap |
 | `opskit deploy plan\|run\|rollback\|history -t <target>` | Deploy berbasis rilis |
 
 Semua perintah menerima `--json` dan `-t <target>`.

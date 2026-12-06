@@ -318,6 +318,14 @@ pub struct Monitor {
 }
 
 impl Ops {
+    /// Ambang query lambat (`[database].slow_query_ms`, bawaan 100 ms).
+    pub fn slow_query_ms(&self) -> f64 {
+        self.file
+            .database
+            .as_ref()
+            .map_or(DEFAULT_SLOW_QUERY_MS, |d| d.slow_query_ms)
+    }
+
     /// Memuat `path`, atau mencari `ops.toml` dari `start` ke atas.
     pub fn load(path: Option<&Path>, start: &Path) -> Result<Self, ConfigError> {
         let path = match path {
